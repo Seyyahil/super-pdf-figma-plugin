@@ -19,9 +19,35 @@ type GroupItem = { type: 'group'; opacity: number; blend: BlendMode; children: I
 type SoftMaskItem = { type: 'softmask'; luminance: boolean; children: [GroupItem, ...Item[]] };
 type Item = PathItem | ImageItem | TextItem | ClipItem | GroupItem | SoftMaskItem;
 export type ScenePage = { width: number; height: number; nodes: Item[]; images: Record<string, Uint8Array>; warnings: Record<string, number> };
-export type BuildContext = { fonts: Map<string, FontName>; system: System | null; stats: BindStats };
-// While a page is built: its tokens and its area.
-type PageContext = BuildContext & { tokens: Tokens | null; area: number };
+// What a page is doing, and how far it has got: matching tokens, building
+// layers, making auto-layout frames, binding tokens.
+export type Phase = 'tokens' | 'layers' | 'layout' | 'binding';
+export type Progress = (phase: Phase, done: number, total: number) => Promise<void>;
+export type BuildContext = { fonts: Map<string, FontName>; system: System | null; stats: BindStats; progress?: Progress };
+// While a page is built: its tokens, its area, its frame and its progress.
+type PageContext = BuildContext & { tokens: Tokens | null; area: number; root: FrameNode; track: Tracker };
+
+// Reports a phase as it starts and ends, and how far it has got at most
+// every 50 ms in between.
+// Each report waits for Figma, which draws the canvas and passes the report
+// to the plugin window, so a long page doesn't look frozen.
+type Tracker = { phase(next: Phase, total?: number): Promise<void>; tick(): Promise<void> };
+function tracker(report?: Progress): Tracker {
+  let phase: Phase = 'layers', done = 0, total = 0, last = 0;
+  const send = async (force: boolean) => {
+    if (!report || (!force && Date.now() - last < 50)) return;
+    last = Date.now();
+    await report(phase, done, total);
+  };
+  return {
+    async phase(next, count = 0) { phase = next; done = 0; total = count; await send(true); },
+    async tick() { done++; await send(done === total); },
+  };
+}
+// The layers a page's items make, groups not counted.
+const countItems = (items: Item[]): number => items.reduce((n, item) => n + (item.type === 'clip' ? 1 + countItems(item.children) : 'children' in item ? countItems(item.children) : 1), 0);
+// The nodes bindAll visits: a mask and its layers are skipped.
+const countNodes = (node: SceneNode): number => 'isMask' in node && node.isMask ? 0 : 1 + kids(node).reduce((n, k) => n + countNodes(k), 0);
 
 const rgb = (hex: string): RGB => ({ r: parseInt(hex.slice(1, 3), 16) / 255, g: parseInt(hex.slice(3, 5), 16) / 255, b: parseInt(hex.slice(5, 7), 16) / 255 });
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
@@ -193,9 +219,11 @@ function fitWidth(node: TextNode, item: TextItem, lines: string[]) {
 async function buildItems(items: Item[], parent: BaseNode & ChildrenMixin, ctx: PageContext, images: Record<string, Uint8Array>): Promise<SceneNode[]> {
   const made: SceneNode[] = [];
   for (const item of items) {
-    if (item.type === 'path') made.push(await buildPath(item, parent));
-    else if (item.type === 'image') { const node = await buildImage(item, parent, images); if (node) made.push(node); }
-    else if (item.type === 'text') made.push(await buildText(item, parent, ctx));
+    if (item.type === 'path' || item.type === 'image' || item.type === 'text') {
+      const node = item.type === 'path' ? await buildPath(item, parent) : item.type === 'image' ? await buildImage(item, parent, images) : await buildText(item, parent, ctx);
+      if (node) made.push(node);
+      await ctx.track.tick();
+    }
     else if (item.type === 'softmask') {
       const [art, ...rest] = item.children, shapes = await buildItems(art.children, parent, ctx, images);
       if (!shapes.length) continue;
@@ -211,7 +239,7 @@ async function buildItems(items: Item[], parent: BaseNode & ChildrenMixin, ctx: 
       // Groups need their layers when they are made: build the layers in
       // place, then wrap them, with a clip's mask as the bottom layer.
       const layers: SceneNode[] = [];
-      if (item.type === 'clip') layers.push(await buildPath(item, parent));
+      if (item.type === 'clip') { layers.push(await buildPath(item, parent)); await ctx.track.tick(); }
       layers.push(...await buildItems(item.children, parent, ctx, images));
       if (item.type === 'clip' && layers.length < 2) { layers[0].remove(); continue; }
       if (!layers.length) continue;
@@ -221,6 +249,7 @@ async function buildItems(items: Item[], parent: BaseNode & ChildrenMixin, ctx: 
       made.push(group);
     }
   }
+  if (parent === ctx.root) await ctx.track.phase('layout');
   return arrange(made, parent, ctx);
 }
 
@@ -375,11 +404,12 @@ function fill(frame: FrameNode, tree: Run, plan: Plan, align: Edge) {
 }
 
 // Binding comes last, once every box is a frame.
-function bindAll(node: SceneNode, ctx: PageContext) {
+async function bindAll(node: SceneNode, ctx: PageContext) {
   // A mask's own artwork decides what shows: its colors stay as drawn.
   if ('isMask' in node && node.isMask) return;
   bindNode(node, ctx.tokens!, ctx.stats);
-  for (const child of kids(node)) bindAll(child, ctx);
+  await ctx.track.tick();
+  for (const child of kids(node)) await bindAll(child, ctx);
 }
 
 // The sizes that bind, to pick the modes that fit the page: outline widths
@@ -410,7 +440,9 @@ export async function buildPage(page: ScenePage, name: string, position: { x: nu
 
 async function fillPage(frame: FrameNode, page: ScenePage, ctx: BuildContext): Promise<FrameNode> {
   let tokens: Tokens | null = null;
+  const track = tracker(ctx.progress);
   if (ctx.system) {
+    await track.phase('tokens');
     // The page shows the modes its values are matched in, whatever mode the
     // Figma page is in. A mode that can't be set falls back to the default.
     const picked = await pickModes(ctx.system, sizesOf(page));
@@ -420,9 +452,13 @@ async function fillPage(frame: FrameNode, page: ScenePage, ctx: BuildContext): P
     }
     tokens = await tokensIn(ctx.system, picked);
   }
-  const page_: PageContext = { ...ctx, tokens, area: page.width * page.height };
+  const page_: PageContext = { ...ctx, tokens, area: page.width * page.height, root: frame, track };
+  await track.phase('layers', countItems(page.nodes));
   await buildItems(page.nodes, frame, page_, page.images);
-  if (tokens) for (const child of frame.children) bindAll(child, page_);
+  if (tokens) {
+    await track.phase('binding', frame.children.reduce((n, child) => n + countNodes(child), 0));
+    for (const child of frame.children) await bindAll(child, page_);
+  }
   return frame;
 }
 

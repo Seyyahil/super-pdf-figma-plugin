@@ -14,9 +14,13 @@ const ICON = {
   token: '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true"><path d="M6.5 1.2l4.6 2.65v5.3L6.5 11.8 1.9 9.15v-5.3z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="6.5" cy="6.5" r="1.4" fill="currentColor"/></svg>',
   layout: '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="10" height="8" rx="2" stroke="currentColor" stroke-width="1.2"/><path d="M4 6.5h5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>',
   chevron: '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2.5 3.8L5 6.3l2.5-2.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  spin: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><circle cx="6" cy="6" r="4.2" stroke="currentColor" stroke-width="1.4" stroke-dasharray="18 9"/></svg>',
+  spin: '<svg class="spinner" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><circle cx="6" cy="6" r="4.2" stroke="currentColor" stroke-width="1.4" stroke-dasharray="18 9"/></svg>',
 };
 const CHECK = '<span class="check"><svg width="8" height="8" viewBox="0 0 8 8" fill="none" aria-hidden="true"><path d="M1.5 4.2l1.7 1.6 3.3-3.6" stroke="#fff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
+// What Figma's side is doing with a page, and how much of the page's share
+// of the bar each step starts at and takes: reading the page comes first.
+const PHASES = { tokens: 'Matching tokens', layers: 'Building layers', layout: 'Making auto-layout frames', binding: 'Binding tokens' };
+const SHARE = { reading: [0, 0.1], tokens: [0.1, 0.05], layers: [0.15, 0.65], layout: [0.8, 0.05], binding: [0.85, 0.15] };
 const WARNINGS = {
   softMasks: 'Some transparency masks were left out, so a few soft edges may look different.',
   patterns: 'Some repeating patterns were filled with grey.',
@@ -25,7 +29,7 @@ const WARNINGS = {
 };
 
 export function createImportUI({ post, setBusy, savePrefs }) {
-  let pdf = null, file = null, selected = [], state = 'choose', job = 0, cancelled = false, busy = false;
+  let pdf = null, file = null, selected = [], state = 'choose', job = 0, cancelled = false, busy = false, onProgress = null;
   let fontList = [], families = [], systems = null, prefs = { importAs: 'layers', arrange: 'row', designSystems: null, replacements: {} };
   const waiting = new Map(), picker = createFontPicker(() => families);
   const wait = (type, requestId) => new Promise((resolve, reject) => waiting.set(type + ':' + (requestId ?? ''), { resolve, reject }));
@@ -195,34 +199,50 @@ export function createImportUI({ post, setBusy, savePrefs }) {
     $('imp-progress-name').textContent = file.name;
     $('imp-progress-meta').textContent = `${pages.length} of ${plural(pdf.pages.length, 'page')} · ${images ? 'Images' : 'Editable layers'} · ${prefs.arrange === 'column' ? 'In a column' : 'Side by side'}`;
     show('importing');
-    const done = [];
+    const done = [], bar = $('imp-bar');
+    // The bar fills as pages build; its sweep keeps moving the whole time.
+    const step = (i, text, part = 0) => {
+      const value = Math.min(1, (i + part) / pages.length);
+      $('imp-progress-phase').textContent = text;
+      bar.firstElementChild.style.transform = `scaleX(${value})`;
+      bar.setAttribute('aria-valuenow', String(Math.round(value * 100)));
+    };
+    // A new page redraws the list; steps within a page leave its spinner turning.
     const progress = (i, phase) => {
       $('imp-progress-title').textContent = `Importing page ${Math.min(i + 1, pages.length)} of ${pages.length}`;
-      $('imp-progress-phase').textContent = phase; $('imp-bar').value = i / pages.length;
+      step(i, phase);
       const rows = pages.map((p, k) => k < i ? `<div class="page-row"><span class="ok icon-slot">${ICON.ok}</span><span class="grow">Page ${p.n}</span><span class="muted small">Done</span></div>`
         : k === i ? `<div class="page-row"><span class="icon-slot" style="color:var(--blue)">${ICON.spin}</span><span class="grow" style="font-weight:600">Page ${p.n}</span><span class="muted small">In progress</span></div>` : '');
       const rest = pages.slice(i + 1);
       if (rest.length) rows.push(`<div class="page-row muted"><span class="icon-slot"></span><span class="grow">${rest.length === 1 ? `Page ${rest[0].n}` : `Pages ${rest[0].n}–${rest[rest.length - 1].n}`}</span><span class="small">Waiting</span></div>`);
       $('imp-pages-list').innerHTML = rows.slice(-6).join('');
     };
+    onProgress = msg => {
+      if (msg.requestId !== requestId || !PHASES[msg.phase]) return;
+      const [start, share] = SHARE[msg.phase], counted = msg.total > 0;
+      step(msg.index, counted ? `${PHASES[msg.phase]} · ${msg.done} of ${msg.total}` : PHASES[msg.phase], start + share * (counted ? Math.min(1, msg.done / msg.total) : 0));
+    };
+    bar.classList.add('busy');
+    progress(0, images || !picked().length ? 'Starting' : 'Loading design system');
     try {
       post({ type: 'import-start', requestId, options: { arrange: prefs.arrange, designSystems: images ? [] : picked(), replacements: prefs.replacements } });
       await wait('import-ready', requestId);
       for (let i = 0; i < pages.length && !cancelled; i++) {
         progress(i, 'Reading page');
         const page = images ? await readPageImage(pdf.doc, pages[i].n) : await readPage(pdf.doc, pages[i].n);
-        progress(i, 'Building layers');
+        step(i, images ? 'Placing picture' : PHASES.layers, SHARE.reading[1]);
         post({ type: 'import-page', requestId, index: i, n: pages[i].n, page });
         await wait('import-page-done', requestId);
         done.push(pages[i].n);
       }
+      step(done.length, 'Finishing');
       post({ type: 'import-finish', requestId });
       const summary = await wait('import-done', requestId);
       finished(summary);
     } catch (error) {
       post({ type: 'import-finish', requestId });
       try { finished(await wait('import-done', requestId), error.message); } catch { show('ready'); status(error.message, true); }
-    } finally { busy = false; setBusy(false); }
+    } finally { busy = false; onProgress = null; bar.classList.remove('busy'); setBusy(false); }
   }
   function finished(summary, error) {
     $('imp-done-title').textContent = summary.pages ? `${plural(summary.pages, 'page')} imported` : 'No pages imported';
@@ -267,6 +287,7 @@ export function createImportUI({ post, setBusy, savePrefs }) {
 
   return {
     onMessage(msg) {
+      if (msg.type === 'import-page-progress') { onProgress?.(msg); return; }
       const key = msg.type + ':' + (msg.requestId ?? ''), waiter = waiting.get(key) ?? waiting.get(msg.type + ':');
       if (msg.type === 'import-error') {
         for (const [k, w] of waiting) if (k.endsWith(':' + (msg.requestId ?? ''))) { waiting.delete(k); w.reject(new Error(msg.message)); }

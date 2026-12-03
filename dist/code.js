@@ -193,6 +193,28 @@
   }
 
   // src/import/build.ts
+  function tracker(report) {
+    let phase = "layers", done = 0, total = 0, last = 0;
+    const send = async (force) => {
+      if (!report || !force && Date.now() - last < 50) return;
+      last = Date.now();
+      await report(phase, done, total);
+    };
+    return {
+      async phase(next, count = 0) {
+        phase = next;
+        done = 0;
+        total = count;
+        await send(true);
+      },
+      async tick() {
+        done++;
+        await send(done === total);
+      }
+    };
+  }
+  var countItems = (items) => items.reduce((n, item) => n + (item.type === "clip" ? 1 + countItems(item.children) : "children" in item ? countItems(item.children) : 1), 0);
+  var countNodes = (node) => "isMask" in node && node.isMask ? 0 : 1 + kids(node).reduce((n, k) => n + countNodes(k), 0);
   var rgb = (hex) => ({ r: parseInt(hex.slice(1, 3), 16) / 255, g: parseInt(hex.slice(3, 5), 16) / 255, b: parseInt(hex.slice(5, 7), 16) / 255 });
   var clamp01 = (v) => Math.max(0, Math.min(1, v));
   function invert(m) {
@@ -382,12 +404,11 @@
   async function buildItems(items, parent, ctx, images) {
     const made = [];
     for (const item of items) {
-      if (item.type === "path") made.push(await buildPath(item, parent));
-      else if (item.type === "image") {
-        const node = await buildImage(item, parent, images);
+      if (item.type === "path" || item.type === "image" || item.type === "text") {
+        const node = item.type === "path" ? await buildPath(item, parent) : item.type === "image" ? await buildImage(item, parent, images) : await buildText(item, parent, ctx);
         if (node) made.push(node);
-      } else if (item.type === "text") made.push(await buildText(item, parent, ctx));
-      else if (item.type === "softmask") {
+        await ctx.track.tick();
+      } else if (item.type === "softmask") {
         const [art, ...rest] = item.children, shapes = await buildItems(art.children, parent, ctx, images);
         if (!shapes.length) continue;
         const mask = shapes.length === 1 ? shapes[0] : figma.group(shapes, parent);
@@ -404,7 +425,10 @@
         made.push(group);
       } else {
         const layers = [];
-        if (item.type === "clip") layers.push(await buildPath(item, parent));
+        if (item.type === "clip") {
+          layers.push(await buildPath(item, parent));
+          await ctx.track.tick();
+        }
         layers.push(...await buildItems(item.children, parent, ctx, images));
         if (item.type === "clip" && layers.length < 2) {
           layers[0].remove();
@@ -420,6 +444,7 @@
         made.push(group);
       }
     }
+    if (parent === ctx.root) await ctx.track.phase("layout");
     return arrange(made, parent, ctx);
   }
   var areaOf = (n) => ({ x: n.x, y: n.y, w: n.width, h: n.height });
@@ -577,10 +602,11 @@
       }
     }
   }
-  function bindAll(node, ctx) {
+  async function bindAll(node, ctx) {
     if ("isMask" in node && node.isMask) return;
     bindNode(node, ctx.tokens, ctx.stats);
-    for (const child of kids(node)) bindAll(child, ctx);
+    await ctx.track.tick();
+    for (const child of kids(node)) await bindAll(child, ctx);
   }
   function sizesOf(page) {
     const numbers = /* @__PURE__ */ new Set();
@@ -615,7 +641,9 @@
   }
   async function fillPage(frame, page, ctx) {
     let tokens = null;
+    const track = tracker(ctx.progress);
     if (ctx.system) {
+      await track.phase("tokens");
       const picked = await pickModes(ctx.system, sizesOf(page));
       for (const mode of await modesOf(ctx.system, picked)) {
         try {
@@ -627,9 +655,13 @@
       }
       tokens = await tokensIn(ctx.system, picked);
     }
-    const page_ = __spreadProps(__spreadValues({}, ctx), { tokens, area: page.width * page.height });
+    const page_ = __spreadProps(__spreadValues({}, ctx), { tokens, area: page.width * page.height, root: frame, track });
+    await track.phase("layers", countItems(page.nodes));
     await buildItems(page.nodes, frame, page_, page.images);
-    if (tokens) for (const child of frame.children) bindAll(child, page_);
+    if (tokens) {
+      await track.phase("binding", frame.children.reduce((n, child) => n + countNodes(child), 0));
+      for (const child of frame.children) await bindAll(child, page_);
+    }
     return frame;
   }
   var compact = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -751,7 +783,11 @@
         job.replaced.set(name, index.families.has(family) ? family : "Inter");
       }
       try {
-        const frame = await buildPage(page, `Page ${(_e = msg.n) != null ? _e : job.frames.length + 1}`, job.next, { fonts: map, system: job.system, stats: job.stats });
+        const progress = async (phase, done, total) => {
+          post({ type: "import-page-progress", requestId: job.requestId, index: msg.index, phase, done, total });
+          await new Promise((resolve2) => setTimeout(resolve2, 0));
+        };
+        const frame = await buildPage(page, `Page ${(_e = msg.n) != null ? _e : job.frames.length + 1}`, job.next, { fonts: map, system: job.system, stats: job.stats, progress });
         job.frames.push(frame);
         for (const [k, v] of Object.entries((_f = page.warnings) != null ? _f : {})) job.warnings[k] = ((_g = job.warnings[k]) != null ? _g : 0) + v;
         if (job.options.arrange === "column") job.next = { x: job.next.x, y: frame.y + frame.height + 100 };

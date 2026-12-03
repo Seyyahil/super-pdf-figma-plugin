@@ -498,6 +498,29 @@ test('a bar rounded on one side becomes a frame with those corners; a line acros
   delete globalThis.figma;
 });
 
+test('building a page reports each step and how far it has got, so the panel can show Figma is busy', async () => {
+  const { buildPage, loadSystem, emptyStats } = await figmaSide();
+  const collections = [{ id: 'c', modes: [{ modeId: 'l', name: 'Light' }], defaultModeId: 'l' }], variable = variableIn('c');
+  globalThis.figma = figmaMock({ collections, variables: [variable('radius/md', 'FLOAT', { l: 8 }, ['CORNER_RADIUS'])] });
+  const scene = { width: 400, height: 300, images: {}, warnings: {}, nodes: [
+    rect(20, 20, 200, 30, { fill: '#333333', radius: 8 }), label('Placebo', 60, 27, '#ffffff'), line(0, 200, 300, 200),
+    { type: 'group', opacity: 1, blend: 'NORMAL', children: [rect(20, 100, 40, 40), rect(80, 100, 40, 40)] },
+  ] };
+  const fonts = new Map([['Helvetica', { family: 'Inter', style: 'Regular' }]]), steps = [];
+  const progress = async (phase, done, total) => { steps.push([phase, done, total]); };
+  const page = await buildPage(scene, 'Page 1', { x: 0, y: 0 }, { fonts, system: await loadSystem('file'), stats: emptyStats(), progress });
+  assert.deepEqual([...new Set(steps.map(([phase]) => phase))], ['tokens', 'layers', 'layout', 'binding'], 'In the order they happen');
+  const layers = steps.filter(([phase]) => phase === 'layers'), binding = steps.filter(([phase]) => phase === 'binding');
+  assert.deepEqual([layers[0], layers.at(-1)], [['layers', 0, 5], ['layers', 5, 5]], 'Every layer is counted, groups not, and the last one is always reported');
+  assert.deepEqual(binding.at(-1), ['binding', binding[0][2], binding[0][2]], 'Binding ends at its total');
+  assert.equal(binding[0][2], page.children.reduce(function count(n, node) { return n + 1 + (node.children ?? []).reduce(count, 0); }, 0));
+  for (const [, done, total] of steps) assert.ok(done <= total);
+
+  const quiet = await buildPage(scene, 'Page 2', { x: 0, y: 0 }, { fonts, system: null, stats: emptyStats() });
+  assert.equal(quiet.children.length, page.children.length, 'Without a listener the page builds the same');
+  delete globalThis.figma;
+});
+
 test('text keeps the PDF’s font, size and color and fills their colors, even with text styles and color tokens in the file; frames and the page keep the PDF’s size', async () => {
   const { buildPage, loadSystem, emptyStats } = await figmaSide();
   const para = (lines, x, y, align = 'LEFT') => ({ type: 'text', segments: lines.map((text, i) => ({ text: (i ? '\n' : '') + text, font: 'Helvetica', size: 10, fill: solid('#1a1a1a'), stroke: null, letterSpacing: 0 })),
@@ -747,14 +770,20 @@ test('several design systems: this file wins a tie, then libraries in list order
 
 test('the Import screens: choose a file, pick pages and options, import page by page, see the summary', async () => {
   const host = `<!doctype html><iframe name="plugin" id="plugin" src="/ui.html" style="width:440px;height:740px;border:0"></iframe><script>
-    window.sent = [];
+    window.sent = []; window.held = null;
+    window.release = async () => { while (!window.held) await new Promise(r => setTimeout(r, 10)); const answer = window.held; window.held = null; answer(); };
     const send = m => document.getElementById('plugin').contentWindow.postMessage({ pluginMessage: m }, '*');
     window.addEventListener('message', e => { const m = e.data.pluginMessage; if (!m) return; window.sent.push(m);
       if (m.type === 'ready') { send({ type: 'preferences', preferences: { preset: 'balanced', filename: 'x.pdf', importAs: 'layers', designSystem: 'lib', variableMode: 'Dark' } }); send({ type: 'command', mode: 'import' }); send({ type: 'selection', frames: [], ignored: 0 }); }
       if (m.type === 'import-fonts') send({ type: 'import-fonts', fonts: m.names.map(name => ({ name, found: null })), families: ['Inter', 'Myriad Pro', 'Poppins', 'Roboto', 'SignPainter'] });
       if (m.type === 'design-systems') send({ type: 'design-systems', systems: [{ id: 'file', name: 'This file' }, { id: 'lib', name: 'Brand library' }, { id: 'kit', name: 'Product UI kit' }] });
-      if (m.type === 'import-start') send({ type: 'import-ready', requestId: m.requestId });
-      if (m.type === 'import-page') send({ type: 'import-page-done', requestId: m.requestId, index: m.index });
+      // Figma's answers wait for the test, so it can look at the importing view.
+      if (m.type === 'import-start') window.held = () => send({ type: 'import-ready', requestId: m.requestId });
+      if (m.type === 'import-page') {
+        send({ type: 'import-page-progress', requestId: m.requestId + 1, index: m.index, phase: 'binding', done: 9, total: 10 });
+        send({ type: 'import-page-progress', requestId: m.requestId, index: m.index, phase: 'layers', done: 30, total: 120 });
+        window.held = () => send({ type: 'import-page-done', requestId: m.requestId, index: m.index });
+      }
       if (m.type === 'import-finish') send({ type: 'import-done', requestId: m.requestId, pages: 1, frames: 2, system: { name: 'Brand library', modes: ['Dark'] },
         numbers: 4, kept: { spacing: 0, radius: 2, border: 0 }, replaced: [{ from: 'Helvetica', to: 'Inter' }], warnings: { softMasks: 1 } });
     });</script>`;
@@ -827,7 +856,18 @@ test('the Import screens: choose a file, pick pages and options, import page by 
   await panel.locator('#tab-compress').click(); assert.equal(await panel.locator('#compress-view').isVisible(), true);
   await panel.locator('#tab-import').click(); assert.equal(await panel.locator('#imp-name').textContent(), 'fixture.pdf', 'Switching keeps the loaded PDF');
   await panel.locator('#imp-run').click();
+  const phase = panel.locator('#imp-progress-phase'), bar = panel.locator('#imp-bar');
+  await phase.filter({ hasText: 'Loading design system' }).waitFor();
+  assert.equal(await panel.locator('#imp-progress-title').textContent(), 'Importing page 1 of 1', 'Something shows while Figma loads the tokens');
+  assert.equal(await panel.locator('#imp-pages-list .spinner').evaluate(e => getComputedStyle(e).animationName), 'spin', 'The page’s icon turns');
+  assert.equal(await bar.evaluate(e => getComputedStyle(e, '::after').animationName), 'sweep', 'and the bar keeps moving while Figma is busy');
+  assert.equal(await bar.getAttribute('aria-valuenow'), '0');
+  await ui.evaluate(() => window.release());
+  await phase.filter({ hasText: 'Building layers · 30 of 120' }).waitFor();
+  assert.equal(await bar.getAttribute('aria-valuenow'), '31', 'Layers fill the bar as they are made; reports from another import are ignored');
+  await ui.evaluate(() => window.release());
   await panel.locator('#imp-done').waitFor();
+  assert.equal(await bar.evaluate(e => e.classList.contains('busy')), false, 'The bar stops once the import ends');
   assert.equal(await panel.locator('#imp-done-title').textContent(), '1 page imported');
   const notes = await panel.locator('#imp-notes').textContent();
   assert.match(notes, /4 spacing, radius and border width values use tokens from Brand library\./);

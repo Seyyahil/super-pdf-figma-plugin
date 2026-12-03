@@ -1,4 +1,4 @@
-import { buildPage, fontIndex, matchFont, replacementFont, type FontIndex, type ScenePage } from './import/build';
+import { buildPage, fontIndex, matchFont, replacementFont, type FontIndex, type Phase, type ScenePage } from './import/build';
 import { designSystems, emptyStats, loadSystem, type BindStats, type System } from './import/tokens';
 
 type ExportableNode = FrameNode | ComponentNode | InstanceNode;
@@ -89,7 +89,12 @@ async function onImport(msg: Message) {
       job.replaced.set(name, index.families.has(family) ? family : 'Inter');
     }
     try {
-      const frame = await buildPage(page, `Page ${msg.n ?? job.frames.length + 1}`, job.next, { fonts: map, system: job.system, stats: job.stats });
+      // While the page builds, the plugin window hears how far it has got.
+      const progress = async (phase: Phase, done: number, total: number) => {
+        post({ type: 'import-page-progress', requestId: job.requestId, index: msg.index, phase, done, total });
+        await new Promise(resolve => setTimeout(resolve, 0));
+      };
+      const frame = await buildPage(page, `Page ${msg.n ?? job.frames.length + 1}`, job.next, { fonts: map, system: job.system, stats: job.stats, progress });
       job.frames.push(frame);
       for (const [k, v] of Object.entries(page.warnings ?? {})) job.warnings[k] = (job.warnings[k] ?? 0) + v;
       if (job.options.arrange === 'column') job.next = { x: job.next.x, y: frame.y + frame.height + 100 };
