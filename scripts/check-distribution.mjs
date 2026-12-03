@@ -8,7 +8,7 @@ import vm from 'node:vm';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifest = JSON.parse(await readFile(resolve(root,'manifest.json'),'utf8'));
 const tracked = new Set(execFileSync(process.platform === 'win32' ? 'git' : '/usr/bin/git',['ls-files','-z'],{cwd:root,encoding:'utf8'}).split('\0'));
-const required = [manifest.main,manifest.ui,'dist/THIRD_PARTY_NOTICES.md','dist/licenses/pdf-lib.txt','dist/licenses/pako.txt'];
+const required = [manifest.main,manifest.ui,'dist/THIRD_PARTY_NOTICES.md','dist/licenses/pdf-lib.txt','dist/licenses/pako.txt','dist/licenses/pdfjs.txt'];
 for (const file of required) {
   assert.equal(typeof file,'string','The manifest must name its runtime files');
   const path = resolve(root,file);

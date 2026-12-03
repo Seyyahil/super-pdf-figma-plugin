@@ -1,9 +1,24 @@
 import { createFrameExport, PRESETS, LIMITS } from './engine.js';
+import { createImportUI } from './import/ui.js';
 const $ = id => document.getElementById(id);
 const post = msg => parent.postMessage({ pluginMessage: msg }, '*');
 const size = n => n < 1_000_000 ? `${(n/1000).toFixed(0)} KB` : `${(n/1_000_000).toFixed(n >= 10_000_000 ? 1 : 2)} MB`;
 let frames = [], output = null, busy = false, job = 0, received = 0, receiving = false, worker = null, sequence = 0, abort = null, workerUnavailable = false, exportFrames = [];
-let settingsTouched = false, localExport = null;
+let settingsTouched = false, localExport = null, mode = 'compress', commandMode = null, importBusy = false;
+const importUI = createImportUI({ post, setBusy: value => { importBusy = value; tabs(); }, savePrefs: () => savePrefs() });
+function savePrefs() {
+  post({ type: 'preferences', preferences: { preset: $('preset').value, filename: $('filename').value, mode, ...importUI.prefs } });
+}
+// Switching keeps everything: both views stay in the page, only one is shown.
+function setMode(next, remember = true) {
+  if (next !== 'compress' && next !== 'import') return;
+  mode = next;
+  $('compress-view').hidden = mode !== 'compress'; $('import-view').hidden = mode !== 'import';
+  $('tab-compress').setAttribute('aria-selected', String(mode === 'compress')); $('tab-import').setAttribute('aria-selected', String(mode === 'import'));
+  if (mode === 'import') importUI.opened();
+  if (remember) savePrefs();
+}
+function tabs() { $('tab-compress').disabled = $('tab-import').disabled = busy || importBusy; }
 const pending = new Map();
 function stopWorker(error = new Error('Cancelled')) {
   const previous = worker; worker = null;
@@ -84,6 +99,7 @@ function controls() {
   const lossless = $('preset').value === 'lossless'; $('dpi').disabled = busy || lossless; $('quality').disabled = busy || lossless;
   document.querySelectorAll('.frame button').forEach(el => { el.disabled = busy || el.dataset.boundary === 'true'; });
   document.querySelectorAll('.frame').forEach(el => { el.draggable = !busy; });
+  tabs();
 }
 function clearResult() { output = null; $('result-section').hidden = true; }
 function drawFrames() {
@@ -135,7 +151,7 @@ function showResult(result) {
   $('result-note').textContent = notes.join(' '); $('result-section').hidden = false;
   status('Ready to download your PDF.');
   busy = false; controls();
-  post({ type: 'preferences', preferences: { preset: $('preset').value, filename: $('filename').value } });
+  savePrefs();
 }
 async function run() {
   if (busy || !frames.length || frames.length > LIMITS.pages) return;
@@ -159,6 +175,8 @@ window.addEventListener('message', async e => {
   // Figma's desktop sandbox can relay messages with a different or null source.
   // Receive its documented pluginMessage envelope rather than assuming a direct parent sender.
   if (!e.data?.pluginMessage || typeof e.data.pluginMessage !== 'object') return; const msg = e.data.pluginMessage;
+  if (['import-fonts', 'design-systems', 'design-system-modes', 'import-ready', 'import-page-done', 'import-done', 'import-error'].includes(msg.type)) { importUI.onMessage(msg); return; }
+  if (msg.type === 'command') { commandMode = msg.mode; if (msg.mode) setMode(msg.mode, false); return; }
   if (msg.type === 'selection') {
     const old = frames.map(f=>f.id).join('|'), selected = msg.frames || [], byId=new Map(selected.map(f=>[f.id,f]));
     // Refresh metadata while preserving the user's manual order for frames still selected.
@@ -170,6 +188,8 @@ window.addEventListener('message', async e => {
     if (!busy) status(msg.message,true);
   } else if (msg.type === 'preferences' && msg.preferences && !busy && !settingsTouched) {
     const p = msg.preferences; if (Object.hasOwn(PRESETS, p.preset)) { $('preset').value = p.preset; preset(); } if (typeof p.filename === 'string') $('filename').value = p.filename;
+    importUI.applyPrefs(p);
+    if (!commandMode && (p.mode === 'import' || p.mode === 'compress')) setMode(p.mode, false);
   } else if (msg.requestId === job && busy) {
     if (msg.type === 'export-waiting') status('Finishing the cancelled export…');
     if (msg.type === 'export-progress') { status(`Exporting ${msg.index+1} / ${msg.count}: ${msg.name}`); $('progress').value = Math.max($('progress').value,.3 * msg.index/msg.count); }
@@ -199,6 +219,8 @@ window.addEventListener('message', async e => {
     if (msg.type === 'export-error') failExport(new Error(msg.message),job);
   }
 });
+$('tab-compress').onclick = () => { if (!busy && !importBusy) setMode('compress'); };
+$('tab-import').onclick = () => { if (!busy && !importBusy) setMode('import'); };
 $('preset').onchange = () => { settingsTouched = true; preset(); };
 $('filename').oninput = () => { settingsTouched = true; };
 for (const id of ['dpi','quality']) $(id).onchange = () => { settingsTouched = true; clearResult(); $('preset-help').textContent = `Custom image settings · ${$('dpi').value} DPI · ${$('quality').value}% quality.`; };

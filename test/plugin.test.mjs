@@ -253,8 +253,8 @@ test('frame panel drags names, retains manual order on automatic selection updat
 test('selection names arrive through a nested Figma bridge and null-source messages',async()=>{
   const ui=await browser.newPage({viewport:{width:440,height:740}}),errors=[];ui.on('pageerror',e=>errors.push(e.message));await ui.goto(url+'/relay-host.html');const panel=ui.frame({name:'plugin'});
   await panel.locator('.frame').first().waitFor();assert.deepEqual(await panel.locator('.frame-name').allTextContents(),['1. Frame A','2. Frame B']);assert.equal(await panel.locator('#run').isDisabled(),false);
-  assert.equal(await panel.locator('#refresh').count(),0);assert.equal(await panel.locator('#sort').count(),0);assert.equal(await panel.locator('#target').count(),0);assert.equal(await panel.locator('header').count(),0);assert.equal(await panel.title(),'Compress PDF');assert.equal(await panel.getByText('Runs locally',{exact:true}).count(),0);
-  assert.equal(await panel.locator('#upload-panel').count(),0);assert.equal(await panel.locator('#upload-tab').count(),0);assert.equal(await panel.locator('input[type=file]').count(),0);assert.equal(await panel.locator('[role=tablist]').count(),0);assert.equal(await panel.locator('#frame-list img').count(),0);assert.equal(await panel.locator('#frame-list .small').count(),0);
+  assert.equal(await panel.locator('#refresh').count(),0);assert.equal(await panel.locator('#sort').count(),0);assert.equal(await panel.locator('#target').count(),0);assert.equal(await panel.locator('header').count(),0);assert.equal(await panel.title(),'Super PDF');assert.equal(await panel.getByText('Runs locally',{exact:true}).count(),0);
+  assert.equal(await panel.locator('#upload-panel').count(),0);assert.equal(await panel.locator('#upload-tab').count(),0);assert.equal(await panel.locator('#import-view input[type=file]').count(),1);assert.equal(await panel.locator('input[type=file]').count(),1);assert.deepEqual(await panel.locator('[role=tablist] [role=tab]').allTextContents(),['Compress PDF','Import PDF']);assert.equal(await panel.locator('#frame-list img').count(),0);assert.equal(await panel.locator('#frame-list .small').count(),0);
   await panel.evaluate(()=>window.dispatchEvent(new MessageEvent('message',{source:null,data:{pluginMessage:{type:'selection',frames:[{id:'1:3',name:'Selected frame from desktop relay',width:375,height:900}],ignored:0}}})));
   assert.equal(await panel.locator('.frame-name').textContent(),'1. Selected frame from desktop relay');assert.equal(await panel.locator('#frame-count').textContent(),'1');assert.deepEqual(errors,[]);await ui.close();
 });
@@ -324,7 +324,7 @@ test('a Figma plugin ID enables relaunch registration and persistent preferences
   const source=await readFile('dist/code.js','utf8'),posted=[],relaunch=[],writes=[],stored={preset:'smallest',filename:'Saved export'};let onmessage;
   const figma={pluginId:'1234567890123456789',currentPage:{selection:[]},root:{setRelaunchData:data=>relaunch.push(data)},showUI(){},on(){},clientStorage:{getAsync:async key=>{assert.equal(key,'crisp-pdf-v1');return stored;},setAsync:async(key,value)=>writes.push({key,value})},ui:{postMessage:msg=>posted.push(msg),set onmessage(fn){onmessage=fn;}}};
   vm.runInNewContext(source,{figma,__html__:'',setTimeout,clearTimeout,console});
-  assert.equal(relaunch.length,1);assert.equal(relaunch[0].open,'Export selected frames as a compressed PDF');
+  assert.equal(relaunch.length,1);assert.equal(relaunch[0].open,'Compress frames to PDF or import a PDF');
   await onmessage({type:'ready'});assert.equal(posted.find(m=>m.type==='preferences').preferences,stored);assert.equal(posted.at(-1).type,'selection');
   await onmessage({type:'preferences',preferences:{preset:'balanced',filename:'x'.repeat(120)}});assert.equal(writes.length,1);assert.equal(writes[0].key,'crisp-pdf-v1');assert.equal(writes[0].value.preset,'balanced');assert.equal(writes[0].value.filename.length,100);
 });
@@ -417,6 +417,34 @@ test('unavailable preference storage cannot block Figma selection or session set
   await onmessage({type:'ready'});assert.equal(posted.at(-1).type,'selection');
   await onmessage({type:'preferences',preferences:{preset:'lossless',filename:'Local export'}});await onmessage({type:'ready'});
   const preferences=posted.filter(m=>m.type==='preferences').at(-1).preferences;assert.equal(preferences.preset,'lossless');assert.equal(preferences.filename,'Local export');assert.equal(posted.at(-1).type,'selection');
+});
+
+test('importing a PDF leaves Compress PDF\'s page list alone; the user\'s own selections still reach it',async()=>{
+  const source=await readFile('dist/code.js','utf8'),posted=[],events=new Map();let onmessage;
+  const pageNode={type:'PAGE',selection:[],children:[]},node=(id,name)=>({id,name,type:'FRAME',visible:true,parent:pageNode});
+  const mine=node('1:1','My frame'),other=node('1:2','Another frame');pageNode.selection=[mine];
+  const made=[],shape=id=>({id,type:'VECTOR',name:'Vector',visible:true,parent:pageNode});
+  const figma={currentPage:pageNode,root:{setRelaunchData(){}},showUI(){},on:(name,fn)=>events.set(name,fn),viewport:{bounds:{x:0,y:0,width:800,height:600},scrollAndZoomIntoView(){}},
+    getNodeByIdAsync:async id=>[mine,other,...made].find(n=>n.id===id)||shape(id),
+    ui:{postMessage:msg=>posted.push(msg),set onmessage(fn){onmessage=fn;}}};
+  vm.runInNewContext(source,{figma,__html__:'',setTimeout,clearTimeout,console});
+  await onmessage({type:'ready'});
+  const lists=()=>posted.filter(m=>m.type==='selection').map(m=>Array.from(m.frames,f=>f.name));
+  assert.deepEqual(lists().at(-1),['My frame']);
+  const before=lists().length;
+  // Import selects the frames it made (the same way at the end of an import),
+  // and its summary can select layers too.
+  made.push(node('9:1','Page 1'),node('9:2','Page 2'));
+  await onmessage({type:'select-nodes',ids:['9:1','9:2']});
+  assert.deepEqual(Array.from(pageNode.selection,n=>n.name),['Page 1','Page 2'],'Import still shows what it made');
+  events.get('selectionchange')();
+  await onmessage({type:'select-nodes',ids:['9:5','9:6']});events.get('selectionchange')();
+  assert.equal(lists().length,before,'Compress PDF\'s list didn\'t change');
+  // The next selection the user makes goes to Compress PDF as usual.
+  pageNode.selection=[mine,other];events.get('selectionchange')();
+  assert.deepEqual(lists().at(-1),['My frame','Another frame']);
+  pageNode.selection=[];events.get('selectionchange')();pageNode.selection=[made[0]];events.get('selectionchange')();
+  assert.deepEqual(lists().at(-1),['Page 1'],'Choosing an imported frame yourself puts it in the list');
 });
 
 test('Figma selection changes are delivered during export without generating thumbnails',async()=>{

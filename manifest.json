@@ -1,10 +1,11 @@
 {
-  "name": "Compress PDF",
+  "name": "Super PDF",
   "api": "1.0.0",
   "main": "dist/code.js",
   "ui": "dist/ui.html",
   "editorType": ["figma"],
   "documentAccess": "dynamic-page",
   "networkAccess": { "allowedDomains": ["none"] },
-  "relaunchButtons": [{ "command": "open", "name": "Open Compress PDF" }]
+  "permissions": ["teamlibrary"],
+  "relaunchButtons": [{ "command": "open", "name": "Open Super PDF" }]
 }

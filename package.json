@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Local Figma PDF export and compression preserving vector text",
+  "description": "Super PDF: compress Figma PDF exports and import PDFs as editable layers, locally",
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",
@@ -13,7 +13,8 @@
   },
   "dependencies": {
     "pako": "2.1.0",
-    "pdf-lib": "1.17.1"
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {
     "@figma/plugin-typings": "1.126.0",

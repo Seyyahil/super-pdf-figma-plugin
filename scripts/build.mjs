@@ -17,5 +17,5 @@ await rm('dist/manifest.json', { force:true });
 await copyFile('THIRD_PARTY_NOTICES.md','dist/THIRD_PARTY_NOTICES.md');
 await rm('dist/licenses', {recursive:true,force:true});
 await mkdir('dist/licenses', {recursive:true});
-for(const [from,to] of [['node_modules/pdf-lib/LICENSE.md','pdf-lib.txt'],['node_modules/pako/LICENSE','pako.txt']]) await copyFile(from,'dist/licenses/'+to);
-console.log(`Built Compress PDF: ${(Buffer.byteLength(html)/1e6).toFixed(2)} MB, fully bundled with no network dependencies.`);
+for(const [from,to] of [['node_modules/pdf-lib/LICENSE.md','pdf-lib.txt'],['node_modules/pako/LICENSE','pako.txt'],['node_modules/pdfjs-dist/LICENSE','pdfjs.txt']]) await copyFile(from,'dist/licenses/'+to);
+console.log(`Built Super PDF: ${(Buffer.byteLength(html)/1e6).toFixed(2)} MB, fully bundled with no network dependencies.`);
