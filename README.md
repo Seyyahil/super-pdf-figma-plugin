@@ -7,8 +7,6 @@ Figma plugin with two tools:
 
 Everything runs on your computer. The plugin has no network access, and files are never uploaded.
 
-https://github.com/user-attachments/assets/ad06c311-1dfe-4fe4-932e-f706a923de3a
-
 ## Install
 
 Requires **Figma Desktop**. The repository includes the ready-to-run plugin in `dist/`; Node.js and a build step are not needed to install it.
