@@ -20,6 +20,35 @@ async function superscriptFixture() {
   return doc.save();
 }
 
+// A rounded rectangle whose corners are each drawn as two curves.
+function splitRounded(x, y, w, h, r) {
+  const arc = (cx, cy, from) => [1, 2].map(j => { const at = a => [cx + r * Math.cos(a * Math.PI / 180), cy + r * Math.sin(a * Math.PI / 180)], p = at(from + 45 * j), q = at(from + 45 * (j - 1)); return appendBezierCurve(q[0], q[1], p[0], p[1], p[0], p[1]); });
+  return [moveTo(x + r, y), lineTo(x + w - r, y), ...arc(x + w - r, y + r, -90), lineTo(x + w, y + h - r), ...arc(x + w - r, y + h - r, 0),
+    lineTo(x + r, y + h), ...arc(x + r, y + h - r, 90), lineTo(x, y + r), ...arc(x + r, y + r, 180), closePath()];
+}
+// Shapes that are boxes and shapes that aren't, each in its own color.
+async function boxFixture() {
+  const doc = await PDFDocument.create(), page = doc.addPage([200, 200]), k = 0.5523;
+  const rounded = (x, y, w, h, r, corners = [1, 1, 1, 1]) => {
+    const arc = (on, cx, cy, ex, ey, c1, c2) => on ? [appendBezierCurve(...c1, ...c2, ex, ey)] : [lineTo(cx, cy), lineTo(ex, ey)];
+    const [bl, br, tr, tl] = corners.map(c => c ? r : 0);
+    return [moveTo(x + bl, y), lineTo(x + w - br, y), ...arc(br, x + w, y, x + w, y + br, [x + w - br + k * br, y], [x + w, y + br - k * br]),
+      lineTo(x + w, y + h - tr), ...arc(tr, x + w, y + h, x + w - tr, y + h, [x + w, y + h - tr + k * tr], [x + w - tr + k * tr, y + h]),
+      lineTo(x + tl, y + h), ...arc(tl, x, y + h, x, y + h - tl, [x + tl - k * tl, y + h], [x, y + h - tl + k * tl]),
+      lineTo(x, y + bl), ...arc(bl, x, y, x + bl, y, [x, y + bl - k * bl], [x + bl - k * bl, y]), closePath()];
+  };
+  page.pushOperators(
+    setFillingRgbColor(0.2, 0.4, 1), ...rounded(10, 10, 80, 30, 8), fill(),
+    setFillingRgbColor(0.9, 0.9, 0.9), rectangle(100, 10, 60, 30), fill(),
+    setFillingRgbColor(0.1, 0.6, 0.3), ...rounded(10, 60, 80, 24, 12), fill(),
+    setFillingRgbColor(0.6, 0.1, 0.6), ...rounded(100, 60, 60, 30, 8, [0, 0, 1, 1]), fill(),
+    setFillingRgbColor(0.3, 0.3, 0.3), rectangle(100, 120, 8, 8), fill(),
+    setFillingRgbColor(1, 0.5, 0), moveTo(10, 120), lineTo(60, 120), lineTo(35, 160), closePath(), fill(),
+    setFillingRgbColor(0.8, 0.8, 0.8), moveTo(110, 140), lineTo(190, 140), lineTo(190, 170), lineTo(100, 170), closePath(), fill(),
+    setFillingRgbColor(0.4, 0.2, 0), ...splitRounded(10, 165, 80, 30, 10), fill());
+  return doc.save();
+}
+
 async function importFixture() {
   const doc = await PDFDocument.create(), page = doc.addPage([400, 300]), font = await doc.embedFont(StandardFonts.Helvetica), n = PDFName.of;
   page.drawRectangle({ x: 20, y: 20, width: 100, height: 50, color: rgb(1, 0, 0) });
@@ -153,6 +182,14 @@ test('a digit drawn with the font’s superscript figure comes in as one, even w
   assert.deepEqual(texts, ['2 m²'], 'The plain 2 stays a 2');
 });
 
+test('rectangles are known as boxes, each corner square or rounded on its own; other shapes are not', async () => {
+  files.set('/boxes.pdf', Buffer.from(await boxFixture()));
+  const paths = await page.evaluate(async () => { const pdf = await Reader.openPdf(new Uint8Array(await (await fetch('/boxes.pdf')).arrayBuffer())); return (await Reader.readPage(pdf.doc, 1)).nodes.filter(n => n.type === 'path').map(n => [n.fill.color, n.box ?? null]); });
+  assert.deepEqual(Object.fromEntries(paths), { '#3366ff': { radii: [8, 8, 8, 8] }, '#e6e6e6': { radii: [0, 0, 0, 0] }, '#1a994c': { radii: [12, 12, 12, 12] }, '#991a99': { radii: [8, 8, 0, 0] },
+    '#663300': { radii: [10, 10, 10, 10] }, '#4c4c4c': null, '#ff8000': null, '#cccccc': null },
+    'Rounded, square, pill, top-rounded and two-curve-cornered boxes; a tiny square, a triangle and a diagonal end are not boxes');
+});
+
 test('soft masks become masks over what they cover; their own artwork is never painted', () => {
   const nodes = all(reader.scene.nodes), masks = nodes.filter(n => n.type === 'softmask');
   assert.equal(masks.length, 2);
@@ -217,16 +254,57 @@ test('neighbouring fills with one paint become one layer, never when they overla
 
 // The Figma side, run against a small stand-in for the plugin API.
 async function figmaSide() {
-  const out = await build({ entryPoints: ['src/import/build.ts'], bundle: true, write: false, format: 'esm', platform: 'neutral', logLevel: 'error' });
+  const out = await build({ stdin: { contents: "export * from './src/import/build.ts'; export * from './src/import/tokens.ts';", resolveDir: process.cwd(), loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'neutral', logLevel: 'error' });
   return import('data:text/javascript;base64,' + Buffer.from(out.outputFiles[0].text).toString('base64'));
 }
-function figmaMock({ fonts = [['Inter', 'Regular'], ['Inter', 'Bold'], ['Poppins', 'Bold'], ['Poppins', 'Light'], ['Gill Sans', 'Regular'], ['Times New Roman', 'Bold']], variables = [], collections = [], textStyles = [], libraries = [] } = {}) {
+// remoteStyles: library text styles that layers elsewhere in the file use.
+function figmaMock({ fonts = [['Inter', 'Regular'], ['Inter', 'Bold'], ['Poppins', 'Bold'], ['Poppins', 'Light'], ['Gill Sans', 'Regular'], ['Times New Roman', 'Bold']], variables = [], collections = [], textStyles = [], libraries = [], remoteStyles = [] } = {}) {
   const made = [], every = [...variables, ...libraries.flatMap(l => l.variables)];
-  const base = type => { const node = { type, id: String(made.length + 1), children: [], x: 0, y: 0, width: 0, height: 0, fills: [], strokes: [], removed: false, bound: {}, appendChild(c) { c.parent?.children.splice(c.parent.children.indexOf(c), 1); c.parent = this; this.children.push(c); }, remove() { this.removed = true; this.parent?.children.splice(this.parent.children.indexOf(this), 1); }, setBoundVariable(field, v) { this.bound[field] = v.id; } }; made.push(node); return node; };
+  // Like Figma, text changes only once its fonts are loaded; a text style brings its own font.
+  const loaded = new Set(), fontKey = f => `${f.family}/${f.style}`, unloaded = ['Missing'];
+  const check = node => { const font = node.styleFont; if (font && !loaded.has(fontKey(font))) throw new Error(`Cannot write to node with unloaded font "${font.family} ${font.style}"`); };
+  const detach = c => c.parent?.children.splice(c.parent.children.indexOf(c), 1);
+  // A copy holds copies of what the node holds, in the same parent; removing a node removes what it holds.
+  const copyOf = node => {
+    if (node.type === 'TEXT') return node.clone();
+    const copy = node.type === 'GROUP' ? base('GROUP') : figma[{ FRAME: 'createFrame', RECTANGLE: 'createRectangle', VECTOR: 'createVector' }[node.type]]();
+    for (const [key, value] of Object.entries(node)) if (!['children', 'parent', 'id', 'removed', 'bound'].includes(key) && typeof value !== 'function') copy[key] = Array.isArray(value) ? [...value] : value;
+    for (const child of node.children) copy.appendChild(copyOf(child));
+    return copy;
+  };
+  // Where a layer is on the canvas, as Figma places it: a group doesn't move what it holds, and auto layout lines
+  // its members up after its padding, one gap apart.
+  const space = n => !n ? { x: 0, y: 0 } : n.type === 'GROUP' ? space(n.parent) : at(n);
+  const at = n => {
+    const p = n.parent, o = space(p);
+    if (!p || !p.layoutMode || p.layoutMode === 'NONE') return { x: o.x + n.x, y: o.y + n.y };
+    const row = p.layoutMode === 'HORIZONTAL'; let along = row ? p.paddingLeft : p.paddingTop;
+    for (const c of p.children) { if (c === n) break; along += (row ? c.width : c.height) + p.itemSpacing; }
+    return row ? { x: o.x + along, y: o.y + p.paddingTop } : { x: o.x + p.paddingLeft, y: o.y + along };
+  };
+  const base = type => { const node = { type, id: String(made.length + 1), children: [], x: 0, y: 0, width: 0, height: 0, fills: [], strokes: [], dashPattern: [], removed: false, bound: {}, appendChild(c) { detach(c); c.parent = this; this.children.push(c); }, insertChild(i, c) { detach(c); c.parent = this; this.children.splice(i, 0, c); }, remove() { const gone = n => { n.removed = true; n.children.forEach(gone); }; gone(this); detach(this); }, clone() { const copy = copyOf(this); this.parent?.appendChild(copy); return copy; }, setBoundVariable(field, v) { this.bound[field] = v.id; }, setExplicitVariableModeForCollection(c, modeId) { (this.modes ??= {})[c.id] = modeId; } };
+    Object.defineProperty(node, 'absoluteBoundingBox', { get() { return { ...at(this), width: this.width, height: this.height }; } });
+    made.push(node); return node; };
+  const CORNERS = ['topLeftRadius', 'topRightRadius', 'bottomRightRadius', 'bottomLeftRadius'];
+  const sized = node => Object.defineProperty(Object.assign(node, { topLeftRadius: 0, topRightRadius: 0, bottomRightRadius: 0, bottomLeftRadius: 0, resize(w, h) { this.width = w; this.height = h; } }), 'cornerRadius',
+    { get() { const r = CORNERS.map(c => this[c]); return r.every(v => v === r[0]) ? r[0] : 'mixed'; }, set(v) { CORNERS.forEach(c => { this[c] = v; }); } });
   const figma = {
     made,
-    createFrame: () => Object.assign(base('FRAME'), { resize(w, h) { this.width = w; this.height = h; } }),
-    createRectangle: () => Object.defineProperty(Object.assign(base('RECTANGLE'), { resize(w, h) { this.width = w; this.height = h; } }), 'relativeTransform', { set(m) { this.transform = m; this.x = m[0][2]; this.y = m[1][2]; } }),
+    // Auto layout: a frame that hugs is as big as what it holds, with its padding and gaps, and never smaller than
+    // its minimum; a member that stretches across doesn't count across.
+    createFrame() {
+      const node = Object.assign(sized(base('FRAME')), { layoutMode: 'NONE', paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, itemSpacing: 0, primaryAxisSizingMode: 'AUTO', counterAxisSizingMode: 'AUTO', minWidth: null, minHeight: null, fixed: { width: 100, height: 100 } });
+      const hugs = (n, axis) => n.layoutMode !== 'NONE' && ((n.layoutMode === 'HORIZONTAL') === (axis === 'width') ? n.primaryAxisSizingMode : n.counterAxisSizingMode) === 'AUTO';
+      const hug = (n, axis) => {
+        const along = (n.layoutMode === 'HORIZONTAL') === (axis === 'width'), members = n.children.filter(c => !c.removed);
+        const pad = axis === 'width' ? n.paddingLeft + n.paddingRight : n.paddingTop + n.paddingBottom;
+        const inner = along ? members.reduce((sum, c) => sum + c[axis], 0) + Math.max(0, members.length - 1) * n.itemSpacing : Math.max(0, ...members.filter(c => c.layoutAlign !== 'STRETCH').map(c => c[axis]));
+        return Math.max(pad + inner, (axis === 'width' ? n.minWidth : n.minHeight) ?? 0);
+      };
+      for (const axis of ['width', 'height']) Object.defineProperty(node, axis, { get() { return hugs(this, axis) ? hug(this, axis) : this.fixed[axis]; }, set(v) { this.fixed = { ...this.fixed, [axis]: v }; } });
+      return node;
+    },
+    createRectangle: () => Object.defineProperty(sized(base('RECTANGLE')), 'relativeTransform', { set(m) { this.transform = m; this.x = m[0][2]; this.y = m[1][2]; } }),
     createVector() {
       const node = base('VECTOR');
       Object.defineProperty(node, 'vectorPaths', { set(paths) { this.paths = paths; const v = paths[0].data.split(' ').filter(t => !/[A-Z]/.test(t)).map(Number), xs = v.filter((_, i) => i % 2 === 0), ys = v.filter((_, i) => i % 2); this.width = Math.max(...xs) - Math.min(...xs); this.height = Math.max(...ys) - Math.min(...ys); }, get() { return this.paths; } });
@@ -235,21 +313,50 @@ function figmaMock({ fonts = [['Inter', 'Regular'], ['Inter', 'Bold'], ['Poppins
     createText() {
       const node = base('TEXT'); node.ranges = [];
       Object.assign(node, { setRangeFontName(s, e, f) { node.ranges.push(['font', s, e, f]); }, setRangeFontSize(s, e, v) { node.ranges.push(['size', s, e, v]); node.size = v; }, setRangeFills(s, e, v) { node.ranges.push(['fills', s, e, v]); }, setRangeLetterSpacing(s, e, v) { node.ranges.push(['spacing', s, e, v]); }, setRangeParagraphSpacing(s, e, v) { node.ranges.push(['paragraph', s, e, v]); },
-        setRangeBoundVariable(s, e, f, v) { node.ranges.push(['bound', s, e, f, v.id]); }, async setRangeTextStyleIdAsync(s, e, id) { node.ranges.push(['style', s, e, id]); },
-        getStyledTextSegments() { return [{ start: 0, end: node.characters.length, fills: node.ranges.filter(r => r[0] === 'fills').at(-1)?.[3] ?? [], fontSize: node.size, fontName: node.fontName }]; } });
+        setRangeBoundVariable(s, e, f, v) { node.ranges.push(['bound', s, e, f, v.id]); },
+        // A style sets its own size and line height: the letters scale with it.
+        async setRangeTextStyleIdAsync(s, e, id) {
+          node.ranges.push(['style', s, e, id]);
+          const style = [...textStyles, ...remoteStyles].find(t => t.id === id);
+          if (style?.fontSize && node.size) node.scale = style.fontSize / node.size;
+          if (style?.lineHeight) node.lineHeight = style.lineHeight;
+          if (style) node.styleFont = style.fontName;
+        },
+        getRangeAllFontNames: () => [node.styleFont ?? node.fontName],
+        insertCharacters(at, chars) { check(node); node.text = node.text.slice(0, at) + chars + node.text.slice(at); },
+        deleteCharacters(s, e) { check(node); node.text = node.text.slice(0, s) + node.text.slice(e); },
+        resize(w) { check(node); node.fixedWidth = w; node.autoResize = 'NONE'; },
+        clone() { const copy = figma.createText(); Object.assign(copy, { text: node.text, ranges: [...node.ranges], size: node.size, scale: node.scale, lineHeight: node.lineHeight, styleFont: node.styleFont, fontName: node.fontName, autoResize: node.autoResize, fixedWidth: node.fixedWidth }); node.parent?.appendChild(copy); return copy; },
+        getStyledTextSegments() {
+          const last = kind => node.ranges.filter(r => r[0] === kind).at(-1)?.[3], fontName = last('font') ?? node.fontName;
+          return [{ start: 0, end: node.characters.length, fills: last('fills') ?? [], fontSize: node.size, fontName, fontWeight: /semi/i.test(fontName.style) ? 600 : /bold/i.test(fontName.style) ? 700 : 400,
+            lineHeight: node.lineHeight ?? { unit: 'AUTO' }, letterSpacing: last('spacing') ?? { unit: 'PIXELS', value: 0 }, paragraphSpacing: last('paragraph') ?? 0 }];
+        } });
       Object.defineProperty(node, 'characters', { set(v) { this.text = v; }, get() { return this.text; } });
-      // Every character 6 wide plus its letter spacing; the widest line sets the width.
-      Object.defineProperty(node, 'width', { set() {}, get() { const spacing = i => node.ranges.filter(r => r[0] === 'spacing' && r[1] <= i && i < r[2]).at(-1)?.[3].value ?? 0; return Math.max(...(this.text ?? '').split('\n').reduce((acc, line) => { const from = acc.at; acc.at += line.length + 1; acc.widths.push([...line].reduce((w, _, k) => w + 6 + spacing(from + k), 0)); return acc; }, { at: 0, widths: [] }).widths); } });
+      Object.defineProperty(node, 'textAutoResize', { set(v) { check(node); this.autoResize = v; }, get() { return this.autoResize; } });
+      // Every character 6 wide (scaled by a text style) plus its letter spacing; the widest line sets the width.
+      // Text with a fixed width wraps its words inside it.
+      const fixed = () => node.textAutoResize === 'HEIGHT' || node.textAutoResize === 'NONE';
+      const wrapped = () => (node.text ?? '').split('\n').reduce((count, line) => {
+        let rows = 1, used = 0;
+        for (const word of line.split(' ')) { const w = word.length * 6 * (node.scale ?? 1), space = used ? 6 * (node.scale ?? 1) : 0; if (used && used + space + w > node.fixedWidth + 0.01) { rows++; used = w; } else used += space + w; }
+        return count + rows;
+      }, 0);
+      Object.defineProperty(node, 'width', { set() {}, get() { if (fixed()) return this.fixedWidth; const spacing = i => node.ranges.filter(r => r[0] === 'spacing' && r[1] <= i && i < r[2]).at(-1)?.[3].value ?? 0; return Math.max(...(this.text ?? '').split('\n').reduce((acc, line) => { const from = acc.at; acc.at += line.length + 1; acc.widths.push([...line].reduce((w, _, k) => w + 6 * (node.scale ?? 1) + spacing(from + k), 0)); return acc; }, { at: 0, widths: [] }).widths); } });
+      Object.defineProperty(node, 'height', { set() {}, get() { return (fixed() ? wrapped() : (this.text ?? '').split('\n').length) * (this.lineHeight?.value ?? 12); } });
       Object.defineProperty(node, 'relativeTransform', { set(m) { this.transform = m; this.x = m[0][2]; this.y = m[1][2]; } });
       return node;
     },
     createImage: bytes => ({ hash: 'hash' + bytes.length }),
     group(nodes, parent) { const g = base('GROUP'); parent.appendChild(g); nodes.forEach(n => g.appendChild(n)); return g; },
-    loadFontAsync: async () => {},
+    loadFontAsync: async font => { if (unloaded.includes(font.family)) throw new Error(`Font ${font.family} is not available`); loaded.add(fontKey(font)); },
     listAvailableFontsAsync: async () => fonts.map(([family, style]) => ({ fontName: { family, style } })),
     getLocalTextStylesAsync: async () => textStyles,
+    loadAllPagesAsync: async () => {},
+    root: { findAllWithCriteria: () => remoteStyles.map(s => ({ type: 'TEXT', textStyleId: s.id })) },
+    getStyleByIdAsync: async id => [...textStyles, ...remoteStyles].find(s => s.id === id) ?? null,
     variables: {
-      getLocalVariablesAsync: async () => variables,
+      getLocalVariablesAsync: async type => type ? variables.filter(v => v.resolvedType === type) : variables,
       getVariableCollectionByIdAsync: async id => collections.find(c => c.id === id) ?? null,
       getVariableByIdAsync: async id => every.find(v => v.id === id) ?? null,
       setBoundVariableForPaint: (paint, field, v) => ({ ...paint, boundVariables: { color: { type: 'VARIABLE_ALIAS', id: v.id } } }),
@@ -263,16 +370,19 @@ function figmaMock({ fonts = [['Inter', 'Regular'], ['Inter', 'Bold'], ['Poppins
 }
 
 const item0 = () => all(reader.scene.nodes).find(n => n.type === 'text');
-test('layers land where the reader placed them: vectors, gradients, images, text baselines and clip masks', async () => {
-  const { buildPage } = await figmaSide();
+test('layers land where the reader placed them: boxes, vectors, gradients, images, text baselines and clip masks', async () => {
+  const { buildPage, emptyStats } = await figmaSide();
   globalThis.figma = figmaMock();
-  const fonts = new Map([['Helvetica', { family: 'Inter', style: 'Regular' }]]);
-  const frame = await buildPage({ ...reader.scene, images: { i0: new Uint8Array(100), i1: new Uint8Array(100) } }, 'Page 1', { x: 1000, y: 0 }, { fonts, tokens: null, stats: null });
+  const fonts = new Map([['Helvetica', { family: 'Inter', style: 'Regular' }]]), stats = emptyStats();
+  const frame = await buildPage({ ...reader.scene, images: { i0: new Uint8Array(100), i1: new Uint8Array(100) } }, 'Page 1', { x: 1000, y: 0 }, { fonts, system: null, stats });
   assert.equal(frame.name, 'Page 1'); assert.equal(frame.width, 400); assert.equal(frame.x, 1000);
-  const items = figma.made;
-  const red = items.find(n => n.type === 'VECTOR' && n.fills[0]?.color?.r === 1 && n.fills[0].color.g === 0);
-  near([red.x, red.y, red.width, red.height], [20, 230, 100, 50], 'vector position');
-  assert.ok(red.paths[0].data.startsWith('M 0 50'), 'Path data is relative to the layer');
+  const items = figma.made.filter(n => !n.removed);
+  const red = items.find(n => n.fills[0]?.color?.r === 1 && n.fills[0].color.g === 0);
+  assert.equal(red.type, 'RECTANGLE', 'A rectangle is drawn as one');
+  near([red.x, red.y, red.width, red.height], [20, 230, 100, 50], 'rectangle position'); assert.equal(red.cornerRadius, 0);
+  const letter = items.find(n => n.type === 'VECTOR' && n.fills[0]?.color?.g === 0 && Math.abs(n.fills[0].color.r - 0.502) < 0.01);
+  assert.ok(letter.paths[0].data.startsWith('M 0 15'), 'Path data is relative to the layer');
+  assert.equal(stats.frames, 0, 'No box here holds text');
   const text = items.find(n => n.type === 'TEXT');
   assert.equal(text.characters, 'Hello\nWorld'); assert.deepEqual(text.lineHeight, { unit: 'PIXELS', value: 18 });
   assert.deepEqual(items.filter(n => n.type === 'TEXT').map(n => n.characters), ['Hello\nWorld', 'Lead acts as an\nagonist that binds\nthe receptor.¹', 'Key criteria:\n• Adults: 18 years\n• BMI 30 or more\nwith a condition'], 'Each text block is one text layer');
@@ -283,29 +393,173 @@ test('layers land where the reader placed them: vectors, gradients, images, text
   // The first baseline lands on the PDF's: top + half the extra line height + ascent.
   const item = item0(), em = (item.ascent - item.descent) * 12;
   near([text.y + (18 - em) / 2 + item.ascent * 12], [50], 'baseline', 0.05);
-  const image = items.find(n => n.type === 'RECTANGLE');
+  const pictures = items.filter(n => n.type === 'RECTANGLE' && n.fills[0]?.type === 'IMAGE'), image = pictures[0];
   near([image.width, image.height, image.x, image.y], [80, 40, 200, 240], 'image box');
-  assert.equal(image.fills[0].type, 'IMAGE');
   // The cropped photo is one layer the size of the crop, with the photo placed behind it.
-  const cropped = items.filter(n => n.type === 'RECTANGLE')[1];
+  const cropped = pictures[1];
   near([cropped.x, cropped.y, cropped.width, cropped.height], [40, 120, 40, 20], 'crop box');
   assert.equal(cropped.fills[0].scaleMode, 'CROP');
   const [[sx, , tx], [, sy, ty]] = cropped.fills[0].imageTransform;
   // The crop's corners land on the photo where the PDF cut it: a quarter and three quarters across, a quarter and three quarters down.
   near([tx, ty, tx + sx, ty + sy], [0.25, 0.25, 0.75, 0.75], 'crop inside the photo');
   const [shapeMask, grayMask] = items.filter(n => n.type === 'GROUP' && n.name === 'Mask group').map(g => g.children);
-  assert.deepEqual(shapeMask.map(n => [n.type, n.isMask, n.maskType]), [['VECTOR', true, 'ALPHA'], ['GROUP', undefined, undefined]], 'A white-on-black mask is a shape mask');
-  assert.deepEqual(grayMask.map(n => [n.type, n.isMask, n.maskType]), [['GROUP', true, 'LUMINANCE'], ['VECTOR', undefined, undefined]], 'Light parts of a grey mask show what it covers');
+  assert.deepEqual(shapeMask.map(n => [n.type, n.isMask, n.maskType]), [['RECTANGLE', true, 'ALPHA'], ['GROUP', undefined, undefined]], 'A white-on-black mask is a shape mask');
+  assert.deepEqual(grayMask.map(n => [n.type, n.isMask, n.maskType]), [['GROUP', true, 'LUMINANCE'], ['RECTANGLE', undefined, undefined]], 'Light parts of a grey mask show what it covers');
   assert.equal(grayMask[0].children.length, 3);
   const group = items.find(n => n.type === 'GROUP' && n.name === 'Clip group');
   assert.equal(group.children[0].isMask, true, 'The clip is the group’s bottom layer and masks the rest');
-  const layer = items.find(n => n.type === 'VECTOR' && n.fills[0]?.type === 'GRADIENT_LINEAR'), gradient = layer.fills[0];
+  const layer = items.find(n => n.fills[0]?.type === 'GRADIENT_LINEAR'), gradient = layer.fills[0];
   near([layer.x, layer.y, layer.width, layer.height], [200, 150, 100, 50], 'The gradient is one shape, cut to its clip');
   // Mapping the gradient's own start and end back into the layer gives the PDF's points.
   const [[a, c, e], [b, d, f]] = gradient.gradientTransform, det = a * d - b * c;
   const back = (x, y) => [(d * (x - e) - c * (y - f)) / det, (-b * (x - e) + a * (y - f)) / det];
   near(back(0, 0.5).map((v, i) => i ? layer.y + v * layer.height : layer.x + v * layer.width), [200, 200], 'gradient start');
   near(back(1, 0.5).map((v, i) => i ? layer.y + v * layer.height : layer.x + v * layer.width), [300, 200], 'gradient end');
+  delete globalThis.figma;
+});
+
+// Scene items for builder tests: a box, and a one-line label whose layer top
+// is at y (the stand-in sets 6 per letter and 16 per line).
+const solid = color => ({ type: 'SOLID', color, opacity: 1 });
+const rect = (x, y, w, h, { fill = '#3366ff', stroke = null, strokeWeight, radius = 0, radii = [radius, radius, radius, radius] } = {}) => ({ type: 'path', d: `M ${x} ${y} L ${x + w} ${y} L ${x + w} ${y + h} L ${x} ${y + h} Z`, bounds: [x, y, x + w, y + h], rule: 'NONZERO', fill: fill && solid(fill), stroke: stroke && solid(stroke), strokeWeight, blend: 'NORMAL', box: { radii } });
+const line = (x0, y0, x1, y1) => ({ type: 'path', d: `M ${x0} ${y0} L ${x1} ${y1}`, bounds: [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)], rule: 'NONZERO', fill: null, stroke: solid('#999999'), strokeWeight: 1, blend: 'NORMAL' });
+const label = (text, x, y, color = '#1a1a1a') => ({ type: 'text', segments: [{ text, font: 'Helvetica', size: 12, fill: solid(color), stroke: null, letterSpacing: 0 }], align: 'LEFT', angle: 0, origin: [x, y + 11], left: x, right: x + text.length * 6, lineHeight: 16, size: 12, ascent: 0.75, descent: -0.25 });
+const hexColor = hex => ({ r: parseInt(hex.slice(1, 3), 16) / 255, g: parseInt(hex.slice(3, 5), 16) / 255, b: parseInt(hex.slice(5, 7), 16) / 255, a: 1 });
+
+test('a box holding only text and icons becomes an auto-layout frame: boxes nest, and its padding, gap, radius and border bind to tokens', async () => {
+  const { buildPage, loadSystem, emptyStats } = await figmaSide();
+  const icon = { type: 'path', d: 'M 30 122 L 38 106 L 46 122 Z', bounds: [30, 106, 46, 122], rule: 'NONZERO', fill: solid('#1a1a1a'), stroke: null, blend: 'NORMAL' };
+  const scene = { width: 400, height: 300, images: {}, warnings: {}, nodes: [
+    rect(0, 0, 400, 300, { fill: '#f5f5f5' }),
+    // A card with its border drawn as a second outline, a title and subtitle close together, and a button further down.
+    rect(200, 20, 180, 150, { fill: '#ffffff', radius: 12 }), rect(200, 20, 180, 150, { fill: null, stroke: '#dddddd', strokeWeight: 1, radius: 12 }),
+    label('Plan', 216, 36), label('Billed yearly', 216, 56), rect(216, 92, 100, 32, { radius: 16 }), label('Start', 251, 100),
+    rect(20, 20, 100, 32, { radius: 16 }), label('Buy now', 49, 28),
+    rect(20, 100, 60, 28, { fill: '#eeeeee', radius: 6 }), icon, label('Tag', 52, 106),
+    // Something on top that covers part of a box and its text keeps the box as it is.
+    rect(20, 200, 100, 40, { fill: '#cccccc' }), label('Note', 30, 212), rect(40, 190, 30, 30, { fill: '#ff0000' }),
+  ] };
+  const collections = [{ id: 'c', modes: [{ modeId: 'l', name: 'Light' }], defaultModeId: 'l' }], variable = variableIn('c');
+  const color = hex => ({ l: hexColor(hex) });
+  globalThis.figma = figmaMock({ collections, variables: [
+    variable('space/4', 'FLOAT', { l: 4 }, ['GAP']), variable('space/8', 'FLOAT', { l: 8 }, ['GAP']), variable('space/16', 'FLOAT', { l: 16 }, ['GAP']),
+    variable('radius/md', 'FLOAT', { l: 12 }, ['CORNER_RADIUS']), variable('radius/full', 'FLOAT', { l: 999 }, ['CORNER_RADIUS']), variable('border', 'FLOAT', { l: 1 }, ['STROKE_FLOAT']),
+    variable('surface', 'COLOR', color('#ffffff')), variable('line', 'COLOR', color('#dddddd')), variable('ink', 'COLOR', color('#1a1a1a')),
+  ] });
+  const stats = emptyStats(), system = await loadSystem('file');
+  const fonts = new Map([['Helvetica', { family: 'Inter', style: 'Regular' }]]);
+  const page = await buildPage(scene, 'Page 1', { x: 0, y: 0 }, { fonts, system, stats });
+  assert.deepEqual(page.children.map(n => n.type), ['RECTANGLE', 'FRAME', 'FRAME', 'FRAME', 'RECTANGLE', 'TEXT', 'RECTANGLE'], 'The background and the covered box stay; three boxes became frames');
+  assert.equal(stats.frames, 4, 'The button inside the card is a frame too');
+  const [, card, buy, tag] = page.children, text = n => n.characters;
+  assert.equal(card.name, 'Plan'); assert.equal(card.layoutMode, 'VERTICAL'); assert.equal(card.counterAxisAlignItems, 'MIN');
+  assert.deepEqual([card.primaryAxisSizingMode, card.counterAxisSizingMode, card.width, card.height], ['FIXED', 'FIXED', 180, 150], 'A frame keeps the PDF box’s width and height');
+  assert.equal(card.primaryAxisAlignItems, 'MIN', 'Content near the top stays at the top'); assert.equal(buy.primaryAxisAlignItems, 'CENTER', 'A centred label stays centred');
+  assert.deepEqual([card.paddingTop, card.paddingRight, card.paddingBottom, card.paddingLeft, card.itemSpacing], [16, 16, 16, 16, 20], 'Padding and gap from the PDF; the far sides keep only the smaller padding, as the fixed size keeps the box');
+  const [stack, start] = card.children;
+  assert.equal(stack.name, 'Stack'); assert.deepEqual(stack.children.map(text), ['Plan', 'Billed yearly']); assert.equal(stack.itemSpacing, 4, 'Title and subtitle share their own frame');
+  assert.deepEqual([stack.primaryAxisSizingMode, stack.counterAxisSizingMode], ['AUTO', 'AUTO'], 'A frame that is no PDF box hugs what it holds');
+  assert.deepEqual([start.primaryAxisSizingMode, start.width, start.height], ['FIXED', 100, 32], 'The button inside keeps its own box’s size');
+  assert.equal(start.name, 'Start'); assert.equal(start.layoutMode, 'HORIZONTAL'); assert.equal(start.counterAxisAlignItems, 'CENTER'); assert.deepEqual(start.children.map(text), ['Start']);
+  assert.deepEqual([start.paddingTop, start.paddingRight, start.paddingBottom, start.paddingLeft], [8, 35, 8, 35]);
+  assert.equal(card.cornerRadius, 12); assert.equal(card.strokes[0].color.r, 0xdd / 255, 'The separate outline is the frame’s border'); assert.equal(card.strokeWeight, 1);
+  assert.deepEqual([buy.name, buy.x, buy.y, buy.cornerRadius], ['Buy now', 20, 20, 16]);
+  assert.equal(tag.layoutMode, 'HORIZONTAL'); assert.equal(tag.counterAxisAlignItems, 'CENTER', 'A row lines up on the middle'); assert.deepEqual(tag.children.map(n => n.type), ['VECTOR', 'TEXT']); assert.equal(tag.itemSpacing, 6);
+  assert.deepEqual([card.bound.paddingTop, card.bound.paddingLeft, card.bound.itemSpacing, card.bound.topLeftRadius, card.bound.strokeWeight], ['space/16', 'space/16', 'space/16', 'radius/md', 'border']);
+  assert.equal(stack.bound.itemSpacing, 'space/4'); assert.equal(start.bound.topLeftRadius, 'radius/full', 'A pill button stays round');
+  assert.ok([card, buy, tag, page].every(n => n.fills[0].boundVariables === undefined) && card.strokes[0].boundVariables === undefined, 'Fills and borders keep the PDF’s colors, even with color tokens the same');
+  assert.ok(page.children[5].x === 30 && figma.made.every(n => n.type !== 'RECTANGLE' || n.removed || !n.parent?.layoutMode || n.parent.layoutMode === 'NONE'), 'No box is left inside a frame');
+  // With no design system, boxes still become auto-layout frames, and nothing binds.
+  globalThis.figma = figmaMock(); const none = emptyStats();
+  const plain = await buildPage(scene, 'Page 2', { x: 0, y: 0 }, { fonts, system: null, stats: none });
+  assert.equal(none.frames, 4); assert.deepEqual(plain.children.map(n => n.type), ['RECTANGLE', 'FRAME', 'FRAME', 'FRAME', 'RECTANGLE', 'TEXT', 'RECTANGLE']);
+  assert.deepEqual(plain.children[1].bound, {}); assert.equal(plain.children[1].fills[0].boundVariables, undefined);
+  delete globalThis.figma;
+});
+
+test('a bar rounded on one side becomes a frame with those corners; a line across its edge stays on top, but one through its text keeps the box', async () => {
+  const { buildPage, loadSystem, emptyStats } = await figmaSide();
+  const collections = [{ id: 'c', modes: [{ modeId: 'l', name: 'Light' }], defaultModeId: 'l' }], variable = variableIn('c');
+  globalThis.figma = figmaMock({ collections, variables: [variable('radius/md', 'FLOAT', { l: 8 }, ['CORNER_RADIUS']), variable('radius/full', 'FLOAT', { l: 999 }, ['CORNER_RADIUS'])] });
+  const scene = { width: 400, height: 300, images: {}, warnings: {}, nodes: [
+    rect(20, 20, 200, 30, { fill: '#4b0082', radii: [15, 0, 0, 15] }), label('Glemway', 60, 27, '#ffffff'),
+    rect(20, 80, 200, 30, { fill: '#333333', radii: [15, 0, 0, 15] }), label('Placebo', 60, 87, '#ffffff'),
+    line(200, 0, 200, 140), line(0, 95, 300, 95),
+  ] };
+  const stats = emptyStats(), fonts = new Map([['Helvetica', { family: 'Inter', style: 'Regular' }]]);
+  const page = await buildPage(scene, 'Page 1', { x: 0, y: 0 }, { fonts, system: await loadSystem('file'), stats });
+  assert.deepEqual(page.children.map(n => n.type), ['FRAME', 'RECTANGLE', 'TEXT', 'VECTOR', 'VECTOR'], 'The first bar is a frame; the line through the second label keeps that bar as it is');
+  const [bar] = page.children;
+  assert.equal(bar.name, 'Glemway'); assert.equal(stats.frames, 1);
+  assert.deepEqual([bar.topLeftRadius, bar.topRightRadius, bar.bottomRightRadius, bar.bottomLeftRadius], [15, 0, 0, 15], 'Rounded on the left, square on the right');
+  assert.deepEqual(bar.bound.topLeftRadius, 'radius/full'); assert.deepEqual(bar.bound.bottomLeftRadius, 'radius/full', 'A side rounded to half the height stays round');
+  assert.equal(bar.bound.topRightRadius, undefined, 'Square corners stay square');
+  assert.equal(page.children.indexOf(bar) < page.children.findIndex(n => n.type === 'VECTOR'), true, 'The line stays on top');
+  delete globalThis.figma;
+});
+
+test('text keeps the PDF’s font, size and color and fills their colors, even with text styles and color tokens in the file; frames and the page keep the PDF’s size', async () => {
+  const { buildPage, loadSystem, emptyStats } = await figmaSide();
+  const para = (lines, x, y, align = 'LEFT') => ({ type: 'text', segments: lines.map((text, i) => ({ text: (i ? '\n' : '') + text, font: 'Helvetica', size: 10, fill: solid('#1a1a1a'), stroke: null, letterSpacing: 0 })),
+    align, angle: 0, origin: [x, y + 10], left: x, right: x + Math.max(...lines.map(l => l.length)) * 6, lineHeight: 12, widths: lines.map(l => l.length * 6), size: 10, ascent: 0.75, descent: -0.25 });
+  const scene = { width: 400, height: 300, images: {}, warnings: {}, nodes: [
+    rect(20, 20, 200, 30, { fill: '#4b0082', radii: [15, 0, 0, 15] }), label('Glemway', 60, 27, '#ffffff'),
+    para(['Relative change in body weight from', 'baseline to week 68.'], 20, 100),
+    rect(20, 268, 70, 30, { fill: '#3399cc', radius: 6 }), para(['End of', 'treatment'], 28, 270, 'CENTER'),
+  ] };
+  const collections = [{ id: 'c', modes: [{ modeId: 'l', name: 'Light' }], defaultModeId: 'l' }], variable = variableIn('c');
+  const textStyles = [{ id: 'body', type: 'TEXT', fontName: { family: 'Apis', style: 'Bold' }, fontSize: 15, lineHeight: { unit: 'PIXELS', value: 20 } }];
+  globalThis.figma = figmaMock({ collections, textStyles, variables: [
+    variable('Text/Primary', 'COLOR', { l: hexColor('#1a1a1a') }), variable('Text/Inverse', 'COLOR', { l: hexColor('#ffffff') }), variable('Background/Brand', 'COLOR', { l: hexColor('#4b0082') }),
+    variable('font/size/sm', 'FLOAT', { l: 10 }, ['FONT_SIZE']), variable('line/height/sm', 'FLOAT', { l: 12 }, ['LINE_HEIGHT']),
+  ] });
+  const fonts = new Map([['Helvetica', { family: 'Inter', style: 'Regular' }]]);
+  const stats = emptyStats(), page = await buildPage(scene, 'Page 1', { x: 0, y: 0 }, { fonts, system: await loadSystem('file'), stats });
+  const texts = figma.made.filter(n => n.type === 'TEXT' && !n.removed);
+  assert.equal(texts.length, 3);
+  for (const t of texts) {
+    assert.deepEqual(t.ranges.filter(r => r[0] === 'style' || r[0] === 'bound'), [], 'No text style, and no size or line height variable');
+    assert.equal(t.ranges.filter(r => r[0] === 'fills').at(-1)[3][0].boundVariables, undefined, 'The text color stays the PDF’s');
+    assert.equal(t.textAutoResize, 'WIDTH_AND_HEIGHT');
+  }
+  const paragraph = texts.find(t => t.characters.startsWith('Relative'));
+  assert.equal(paragraph.characters, 'Relative change in body weight from\nbaseline to week 68.', 'The PDF’s line breaks stay');
+  assert.ok(paragraph.ranges.filter(r => r[0] === 'size').every(r => r[3] === 10), 'and its size');
+  const [bar] = page.children, tag = page.children.find(n => n.name === 'End of');
+  assert.deepEqual([bar.type, bar.width, bar.height, bar.x, bar.y], ['FRAME', 200, 30, 20, 20], 'The bar keeps its box');
+  assert.deepEqual([tag.type, tag.width, tag.height, tag.x, tag.y], ['FRAME', 70, 30, 20, 268], 'The tag keeps its box, its two lines inside it');
+  const rgbOf = hex => { const { r, g, b } = hexColor(hex); return { r, g, b }; };
+  assert.deepEqual([bar, tag, page].map(n => [n.fills[0].color, n.fills[0].boundVariables]), [[rgbOf('#4b0082'), undefined], [rgbOf('#3399cc'), undefined], [rgbOf('#ffffff'), undefined]],
+    'The bar, the tag and the page keep their colors, even with a background token the same as the bar');
+  assert.equal(stats.numbers, 0, 'Font size and line height variables bind nothing');
+  assert.deepEqual([page.width, page.height], [400, 300], 'The page keeps the PDF’s size');
+  delete globalThis.figma;
+});
+
+test('each page shows the mode its sizes fit best, set on the page itself; colors don’t count', async () => {
+  const { buildPage, loadSystem, emptyStats } = await figmaSide();
+  const collections = [{ id: 'c', modes: [{ modeId: 'l', name: 'Light' }, { modeId: 'd', name: 'Dark' }], defaultModeId: 'l' }], variable = variableIn('c');
+  // The colors would fit the other mode: they don't bind, so they don't count.
+  const variables = [variable('radius/md', 'FLOAT', { l: 8, d: 12 }, ['CORNER_RADIUS']), variable('border/width', 'FLOAT', { l: 1, d: 2 }, ['STROKE_FLOAT']),
+    variable('surface', 'COLOR', { l: hexColor('#ffffff'), d: hexColor('#1e1e1e') }), variable('line', 'COLOR', { l: hexColor('#dddddd'), d: hexColor('#444444') })];
+  const scene = (radius, strokeWeight, bg, edge) => ({ width: 400, height: 300, images: {}, warnings: {}, nodes: [rect(20, 20, 100, 40, { fill: bg, stroke: edge, strokeWeight, radius }), label('Hi', 30, 32)] });
+  const fonts = new Map([['Helvetica', { family: 'Inter', style: 'Regular' }]]), stats = emptyStats();
+  globalThis.figma = figmaMock({ collections, variables });
+  const system = await loadSystem('file');
+  const dark = await buildPage(scene(12, 2, '#ffffff', '#dddddd'), 'Page 1', { x: 0, y: 0 }, { fonts, system, stats });
+  assert.deepEqual(dark.modes, { c: 'd' }, 'Sizes found in Dark set Dark, though the colors are Light’s');
+  const box = dark.children[0];
+  assert.deepEqual([box.type, box.bound.topLeftRadius, box.bound.strokeWeight], ['FRAME', 'radius/md', 'border/width']);
+  assert.deepEqual([box.fills[0].boundVariables, box.strokes[0].boundVariables], [undefined, undefined], 'Colors stay the PDF’s');
+  const light = await buildPage(scene(8, 1, '#1e1e1e', '#444444'), 'Page 2', { x: 0, y: 0 }, { fonts, system, stats });
+  assert.deepEqual(light.modes, { c: 'l' }, 'Sizes found in Light set Light, whatever mode the Figma page is in');
+  assert.deepEqual([...stats.modes], ['Dark'], 'The summary names only modes other than the default');
+  // Where Figma won't set a mode, the page matches in the default mode instead.
+  const make = figma.createFrame, refused = emptyStats();
+  figma.createFrame = () => Object.assign(make(), { setExplicitVariableModeForCollection() { throw new Error('Not allowed'); } });
+  const page3 = await buildPage(scene(12, 2, '#ffffff', '#dddddd'), 'Page 3', { x: 0, y: 0 }, { fonts, system, stats: refused });
+  assert.deepEqual([...refused.modes], []);
+  assert.equal(page3.children[0].bound.topLeftRadius, 'radius/md', 'Matched against Light, the radius takes the closest there');
   delete globalThis.figma;
 });
 
@@ -324,74 +578,170 @@ test('PDF font names find their Figma fonts, and replacements keep weight and it
   delete globalThis.figma;
 });
 
-test('design-system binding uses only invisible color differences, exact sizes, and the chosen mode', async () => {
+const tokenSide = async () => {
   const out = await build({ entryPoints: ['src/import/tokens.ts'], bundle: true, write: false, format: 'esm', platform: 'neutral', logLevel: 'error' });
-  const { loadTokens, bindNode, emptyStats } = await import('data:text/javascript;base64,' + Buffer.from(out.outputFiles[0].text).toString('base64'));
-  const collections = [{ id: 'c', modes: [{ modeId: 'l', name: 'Light' }, { modeId: 'd', name: 'Dark' }], defaultModeId: 'l' }];
-  const variable = (id, type, light, dark, scopes = ['ALL_SCOPES']) => ({ id, key: id, resolvedType: type, variableCollectionId: 'c', valuesByMode: { l: light, d: dark }, scopes });
-  const variables = [
-    variable('brand', 'COLOR', { r: 0.8, g: 0.1, b: 0.1, a: 1 }, { r: 0.1, g: 0.1, b: 0.8, a: 1 }),
-    variable('alias', 'COLOR', { type: 'VARIABLE_ALIAS', id: 'brand' }, { type: 'VARIABLE_ALIAS', id: 'brand' }, ['TEXT_FILL']),
-    variable('size', 'FLOAT', 12, 12, ['FONT_SIZE']),
-    variable('line', 'FLOAT', 2, 2, ['STROKE_FLOAT']),
-    variable('gap', 'FLOAT', 2, 2, ['GAP']),
-  ];
-  globalThis.figma = figmaMock({ variables, collections });
-  const light = await loadTokens('file', 'Light'), dark = await loadTokens('file', 'Dark'), stats = emptyStats();
-  const vector = (r, g, b, strokeWeight) => ({ type: 'VECTOR', id: 'v' + r + g + b, fills: [{ type: 'SOLID', color: { r, g, b }, opacity: 1 }], strokes: strokeWeight ? [{ type: 'SOLID', color: { r: 0.5, g: 0.5, b: 0.5 }, opacity: 1 }] : [], strokeWeight, bound: {}, setBoundVariable(f, v) { this.bound[f] = v.id; } });
-  const close = vector(0.802, 0.1, 0.1), far = vector(0.7, 0.1, 0.1), stroked = vector(0.8, 0.1, 0.1, 2);
-  for (const node of [close, far, stroked]) await bindNode(node, light, stats);
-  assert.equal(close.fills[0].boundVariables.color.id, 'brand', 'An invisible difference binds');
-  assert.equal(far.fills[0].boundVariables, undefined, 'A visible difference keeps its own color');
-  assert.equal(stroked.bound.strokeWeight, 'line', 'Stroke width binds only to a stroke-width variable');
-  assert.equal(stats.colors.size, 2, 'Two near-identical reds both bind'); assert.equal(stats.unmatched.size, 2); assert.ok(stats.unmatchedNodes.includes(far.id));
-  const blueInLight = vector(0.1, 0.1, 0.8); await bindNode(blueInLight, light, emptyStats());
-  assert.equal(blueInLight.fills[0].boundVariables, undefined);
-  const blueInDark = vector(0.1, 0.1, 0.8); await bindNode(blueInDark, dark, emptyStats());
-  assert.equal(blueInDark.fills[0].boundVariables.color.id, 'brand', 'The chosen mode decides the values');
-  const text = figma.createText(); text.characters = 'Hi'; text.fontName = { family: 'Inter', style: 'Regular' }; text.setRangeFontSize(0, 2, 12); text.setRangeFills(0, 2, [{ type: 'SOLID', color: { r: 0.8, g: 0.1, b: 0.1 }, opacity: 1 }]);
-  const textStats = emptyStats(); await bindNode(text, light, textStats);
-  assert.ok(text.ranges.some(r => r[0] === 'bound' && r[3] === 'fontSize' && r[4] === 'size'));
-  assert.equal(text.ranges.filter(r => r[0] === 'fills').at(-1)[3][0].boundVariables.color.id, 'brand');
-  assert.equal(textStats.sizes.size, 1);
-  assert.equal(await loadTokens('none', 'Light'), null); assert.equal(await loadTokens([], 'Light'), null);
+  return import('data:text/javascript;base64,' + Buffer.from(out.outputFiles[0].text).toString('base64'));
+};
+const variableIn = collection => (id, type, values, scopes = ['ALL_SCOPES'], name = id) => ({ id, key: id, name, resolvedType: type, variableCollectionId: collection, valuesByMode: values, scopes });
+// Tokens for the systems checked, with collections set to the modes given; the rest show their default.
+const tokensWith = ({ loadSystem, tokensIn }) => async (ids, modes = {}) => { const system = await loadSystem(ids); return system && tokensIn(system, new Map(Object.entries(modes))); };
+
+test('colors never bind: fills, outlines and text keep the PDF’s, even with color tokens the same; a file with only colors is no design system', async () => {
+  const side = await tokenSide(), { bindNode, emptyStats, designSystems, loadSystem, pickModes } = side, loadTokens = tokensWith(side);
+  const collections = [{ id: 'c', modes: [{ modeId: 'l', name: 'Light' }, { modeId: 'd', name: 'Dark' }], defaultModeId: 'l' }], variable = variableIn('c');
+  const red = { r: 0.8, g: 0.1, b: 0.1 }, blue = { r: 0.1, g: 0.1, b: 0.8 }, rgba = c => ({ ...c, a: 1 });
+  const textStyles = [{ id: 'body', type: 'TEXT', fontName: { family: 'Inter', style: 'Regular' }, fontSize: 12 }];
+  globalThis.figma = figmaMock({ collections, textStyles, variables: [
+    variable('Border/Brand', 'COLOR', { l: rgba(red), d: rgba(blue) }, ['STROKE_COLOR']), variable('Background/Brand', 'COLOR', { l: rgba(red), d: rgba(blue) }, ['ALL_FILLS']),
+    variable('Text/Primary', 'COLOR', { l: rgba(red), d: rgba(red) }, ['TEXT_FILL']),
+    variable('radius', 'FLOAT', { l: 4, d: 12 }, ['CORNER_RADIUS']), variable('border', 'FLOAT', { l: 1, d: 1 }, ['STROKE_FLOAT']), variable('size', 'FLOAT', { l: 16, d: 16 }, ['FONT_SIZE']),
+  ] });
+  const system = await loadSystem('file'), modeFor = async numbers => [...await pickModes(system, numbers)];
+  assert.deepEqual(await modeFor([12]), [['c', 'd']], 'A page with Dark’s sizes gets Dark');
+  assert.deepEqual(await modeFor([4]), [['c', 'l']]); assert.deepEqual(await modeFor([]), [['c', 'l']], 'A tie keeps the default mode');
+  const tokens = await loadTokens('file'), stats = emptyStats();
+  const shape = { type: 'RECTANGLE', id: 'r', width: 40, height: 40, cornerRadius: 4, fills: [solid(red)], strokes: [solid(red)], strokeWeight: 1, bound: {}, setBoundVariable(f, v) { this.bound[f] = v.id; } };
+  await bindNode(shape, tokens, stats);
+  assert.deepEqual([shape.fills[0].boundVariables, shape.strokes[0].boundVariables], [undefined, undefined], 'The fill and the outline keep their red, though a background and a border token are the same red');
+  assert.deepEqual([shape.bound.topLeftRadius, shape.bound.strokeWeight, stats.numbers], ['radius', 'border', 2], 'Its corners and outline width still bind');
+  const text = figma.createText(); text.characters = 'Hi'; text.fontName = { family: 'Inter', style: 'Regular' }; text.setRangeFontSize(0, 2, 12); text.setRangeFills(0, 2, [solid(red)]);
+  text.strokes = [solid(red)];
+  await bindNode(text, tokens, emptyStats());
+  assert.deepEqual(text.ranges.filter(r => r[0] === 'style' || r[0] === 'bound'), [], 'Text takes no style and no size variable');
+  assert.equal(text.ranges.filter(r => r[0] === 'fills').at(-1)[3][0].boundVariables, undefined); assert.equal(text.strokes[0].boundVariables, undefined);
+  // Only number variables bind: color variables or text styles alone don't make this file a design system.
+  globalThis.figma = figmaMock({ collections, variables: [variable('Border/Default', 'COLOR', { l: rgba(red), d: rgba(red) }, ['STROKE_COLOR'])] });
+  assert.deepEqual(await designSystems(), []);
+  globalThis.figma = figmaMock({ textStyles });
+  assert.deepEqual(await designSystems(), []);
+  assert.equal(await loadSystem('none'), null); assert.equal(await loadSystem([]), null);
   delete globalThis.figma;
 });
 
-test('several design systems: this file wins a tie, then libraries in list order; modes are every name across them', async () => {
-  const out = await build({ entryPoints: ['src/import/tokens.ts'], bundle: true, write: false, format: 'esm', platform: 'neutral', logLevel: 'error' });
-  const { designSystems, designSystemModes, loadTokens, bindNode, emptyStats } = await import('data:text/javascript;base64,' + Buffer.from(out.outputFiles[0].text).toString('base64'));
+test('a page that fails part way leaves nothing on the canvas', async () => {
+  const { buildPage, emptyStats } = await figmaSide();
+  globalThis.figma = figmaMock();
+  figma.createRectangle = () => { throw new Error('Out of memory'); };
+  const scene = { width: 400, height: 300, images: {}, warnings: {}, nodes: [label('Title', 20, 20), rect(20, 60, 100, 40)] };
+  await assert.rejects(buildPage(scene, 'Page 1', { x: 0, y: 0 }, { fonts: new Map([['Helvetica', { family: 'Inter', style: 'Regular' }]]), system: null, stats: emptyStats() }), /Out of memory/);
+  const page = figma.made.find(n => n.name === 'Page 1');
+  assert.equal(page.removed, true, 'The half-built page frame is removed'); assert.ok(figma.made.every(n => n.removed || n.type === 'PAGE' || !n.parent), 'and everything in it');
+  delete globalThis.figma;
+});
+
+test('padding, gaps, radius and border widths take the closest token meant for them, or keep their values when there is none', async () => {
+  const side = await tokenSide(), { bindNode, emptyStats } = side, loadTokens = tokensWith(side);
+  const collections = [{ id: 'c', modes: [{ modeId: 'l', name: 'Light' }], defaultModeId: 'l' }], variable = variableIn('c');
+  const shape = (type, props) => ({ type, id: type + JSON.stringify(props), fills: [], strokes: [], width: 100, height: 40, cornerRadius: 0, bound: {}, setBoundVariable(f, v) { this.bound[f] = v.id; }, ...props });
+  globalThis.figma = figmaMock({ collections, variables: [
+    // Scoped variables, and variables with every scope that say what they are for in their names.
+    variable('space/2', 'FLOAT', { l: 8 }, ['GAP']), variable('space/3', 'FLOAT', { l: 12 }, ['GAP']), variable('space/0', 'FLOAT', { l: 0 }, ['GAP']),
+    variable('radius/md', 'FLOAT', { l: 8 }, ['ALL_SCOPES'], 'radius/md'), variable('radius/full', 'FLOAT', { l: 999 }, ['ALL_SCOPES'], 'radius/full'),
+    variable('font/size/body', 'FLOAT', { l: 14 }, ['ALL_SCOPES'], 'font/size/body'), variable('border/thin', 'FLOAT', { l: 1 }, ['STROKE_FLOAT']),
+  ] });
+  const tokens = await loadTokens('file'), stats = emptyStats();
+  const card = shape('FRAME', { layoutMode: 'VERTICAL', paddingTop: 14, paddingRight: 11, paddingBottom: 0, paddingLeft: 9, itemSpacing: 0, cornerRadius: 7, strokes: [], strokeWeight: 1 });
+  const half = shape('RECTANGLE', { height: 30, topLeftRadius: 15, topRightRadius: 0, bottomRightRadius: 0, bottomLeftRadius: 15 });
+  const pill = shape('RECTANGLE', { height: 32, cornerRadius: 16 }), outlined = shape('VECTOR', { strokes: [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 }, opacity: 1 }], strokeWeight: 1.5 });
+  for (const node of [card, pill, outlined, half]) await bindNode(node, tokens, stats);
+  assert.deepEqual(card.bound, { topLeftRadius: 'radius/md', topRightRadius: 'radius/md', bottomLeftRadius: 'radius/md', bottomRightRadius: 'radius/md', paddingTop: 'space/3', paddingRight: 'space/3', paddingLeft: 'space/2' },
+    'Closest of each kind; no padding stays unbound, and a font size is never a gap');
+  assert.equal(pill.bound.topLeftRadius, 'radius/full', 'A pill stays round');
+  assert.equal(outlined.bound.strokeWeight, 'border/thin');
+  assert.deepEqual(half.bound, { topLeftRadius: 'radius/full', bottomLeftRadius: 'radius/full' }, 'Each corner on its own; square ones stay square');
+  assert.equal(stats.numbers, 1 + 3 + 1 + 1 + 1); assert.deepEqual(stats.kept, { spacing: 0, radius: 0, border: 0 });
+  // No radius or border tokens: those keep their values, and the summary counts them.
+  // A number named for nothing in particular is no radius token, even at the same value.
+  globalThis.figma = figmaMock({ collections, variables: [variable('space/2', 'FLOAT', { l: 8 }, ['GAP']), variable('Size/6', 'FLOAT', { l: 6 }), variable('Size/2', 'FLOAT', { l: 2 })] });
+  const bare = emptyStats(), square = shape('RECTANGLE', { cornerRadius: 6, strokes: [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 }, opacity: 1 }], strokeWeight: 2 });
+  await bindNode(square, await loadTokens('file'), bare);
+  assert.deepEqual(square.bound, {}); assert.deepEqual(bare.kept, { spacing: 0, radius: 1, border: 1 });
+  delete globalThis.figma;
+});
+
+test('a number variable’s scope comes first, its name decides when the two disagree, and a component’s numbers are never used', async () => {
+  const side = await tokenSide(), { bindNode, emptyStats } = side, loadTokens = tokensWith(side);
+  const collections = [{ id: 'c', modes: [{ modeId: 'l', name: 'Light' }], defaultModeId: 'l' }], variable = variableIn('c');
+  const number = (name, value, scopes) => variable(name, 'FLOAT', { l: value }, scopes);
+  const stroke = [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 }, opacity: 1 }];
+  const box = props => ({ type: 'FRAME', id: JSON.stringify(props), fills: [], strokes: stroke, strokeWeight: 1, width: 100, height: 40, layoutMode: 'HORIZONTAL', paddingTop: 12, paddingRight: 12, paddingBottom: 12, paddingLeft: 12, itemSpacing: 0, cornerRadius: 8, bound: {}, setBoundVariable(f, v) { this.bound[f] = v.id; }, ...props });
+  globalThis.figma = figmaMock({ collections, variables: [
+    // A radius scoped to strokes by mistake, a border width, a button's padding, a hidden spacing primitive and a scoped gap.
+    number('Radius/8', 8, ['STROKE_FLOAT']), number('Width/1', 1, ['STROKE_FLOAT']), number('Components/Button/Padding', 12, ['GAP']),
+    number('Spacing/12', 12, []), number('Gap/16', 16, ['GAP']), number('Focus Ring Border Width', 8, ['STROKE_FLOAT']),
+  ] });
+  const card = box({}), thick = box({ strokeWeight: 8 });
+  for (const node of [card, thick]) await bindNode(node, await loadTokens('file'), emptyStats());
+  assert.equal(card.bound.topLeftRadius, 'Radius/8', 'Named a radius: a corner radius takes it, whatever its scope says');
+  assert.equal(card.bound.strokeWeight, 'Width/1'); assert.equal(thick.bound.strokeWeight, 'Width/1', 'A radius is never a border width, nor is a focus ring’s width');
+  assert.equal(card.bound.paddingLeft, 'Gap/16', 'A variable scoped for gaps comes before a hidden one named for them; a button’s padding is never used');
+  // With nothing scoped for gaps, the hidden spacing variable named for them is used.
+  globalThis.figma = figmaMock({ collections, variables: [number('Spacing/12', 12, []), number('Components/Card/Padding', 12, ['GAP'])] });
+  const plain = box({}); await bindNode(plain, await loadTokens('file'), emptyStats());
+  assert.equal(plain.bound.paddingLeft, 'Spacing/12');
+  delete globalThis.figma;
+});
+
+test('a row of columns with dividers and a column of centred text: dividers stretch, columns keep their places, and both keep their boxes', async () => {
+  const { buildPage, loadSystem, emptyStats } = await figmaSide();
+  const para = (lines, x, y, align = 'LEFT') => ({ type: 'text', segments: lines.map((text, i) => ({ text: (i ? '\n' : '') + text, font: 'Helvetica', size: 10, fill: solid('#1a1a1a'), stroke: null, letterSpacing: 0 })),
+    align, angle: 0, origin: [x, y + 10], left: x, right: x + Math.max(...lines.map(l => l.length)) * 6, lineHeight: 12, widths: lines.map(l => l.length * 6), size: 10, ascent: 0.75, descent: -0.25 });
+  const scene = { width: 400, height: 300, images: {}, warnings: {}, nodes: [
+    // Three columns on a panel, divided by lines; the middle one starts lower.
+    rect(0, 200, 400, 60, { fill: '#f5f5f5' }), label('Alpha', 10, 210), line(90, 205, 90, 255), para(['Beta one', 'beta two'], 140, 220), line(238, 205, 238, 255), label('Gamma', 288, 210),
+    // A narrow column of centred text, with a divider drawn a little past its edges.
+    rect(300, 10, 90, 150, { fill: '#eeeeee' }), para(['Include:', '• Adults 18+'], 309, 20, 'CENTER'), line(295, 70.5, 395, 70.5), para(['Exclude:', '• T1D'], 321, 94, 'CENTER'),
+  ] };
+  const fonts = new Map([['Helvetica', { family: 'Inter', style: 'Regular' }]]);
+  globalThis.figma = figmaMock();
+  const page = await buildPage(scene, 'Page 1', { x: 0, y: 0 }, { fonts, system: await loadSystem('file'), stats: emptyStats() });
+  const row = page.children.find(n => n.name === 'Alpha'), column = page.children.find(n => n.name === 'Include:');
+  assert.deepEqual([row.type, row.layoutMode, row.itemSpacing, row.counterAxisAlignItems], ['FRAME', 'HORIZONTAL', 50, 'MIN']);
+  assert.deepEqual(row.children.map(n => n.type), ['TEXT', 'VECTOR', 'FRAME', 'VECTOR', 'TEXT'], 'Columns and dividers in one row');
+  assert.deepEqual([row.children[1].layoutAlign, row.children[3].layoutAlign], ['STRETCH', 'STRETCH'], 'Dividers stretch across the row');
+  assert.deepEqual([row.children[2].name, row.children[2].paddingTop], ['Offset', 11.5], 'The lower column keeps its place');
+  assert.deepEqual([row.width, row.height, row.x, row.y], [400, 60, 0, 200], 'The row keeps its box');
+  assert.deepEqual([column.layoutMode, column.counterAxisAlignItems, column.children.map(n => n.type)], ['VERTICAL', 'CENTER', ['TEXT', 'VECTOR', 'TEXT']], 'A divider past the column’s edges is still its divider');
+  const include = column.children[0];
+  assert.deepEqual([include.textAutoResize, include.width, include.characters], ['WIDTH_AND_HEIGHT', 72, 'Include:\n• Adults 18+'], 'Text keeps its lines and width');
+  assert.deepEqual([column.width, column.height, column.x, column.y], [90, 150, 300, 10], 'The column keeps its box');
+  assert.deepEqual([page.width, page.height], [400, 300]);
+  delete globalThis.figma;
+});
+
+test('several design systems: this file wins a tie, then libraries in list order; each collection shows the mode that fits the page', async () => {
+  const side = await tokenSide(), { designSystems, loadSystem, pickModes, modesOf, tokensIn, bindNode, emptyStats } = side;
   const collections = [{ id: 'c', modes: [{ modeId: 'l', name: 'Light' }, { modeId: 'd', name: 'Dark' }], defaultModeId: 'l' },
     { id: 'bc', modes: [{ modeId: 'bl', name: 'Light' }, { modeId: 'bx', name: 'Compact' }], defaultModeId: 'bl' }, { id: 'kc', modes: [{ modeId: 'k', name: 'Default' }], defaultModeId: 'k' }];
-  const rgb = (r, g, b) => ({ r, g, b, a: 1 }), red = rgb(0.8, 0.1, 0.1), green = rgb(0.1, 0.5, 0.2), blue = rgb(0.1, 0.1, 0.8);
-  const variable = (id, collection, values, type = 'COLOR', scopes = ['ALL_SCOPES']) => ({ id, key: id, resolvedType: type, variableCollectionId: collection, valuesByMode: values, scopes });
+  // Each one a corner radius; a color in every system binds nothing.
+  const variable = (id, collection, values, type = 'FLOAT', scopes = ['CORNER_RADIUS']) => ({ id, key: id, name: id, resolvedType: type, variableCollectionId: collection, valuesByMode: values, scopes });
+  const red = { r: 0.8, g: 0.1, b: 0.1, a: 1 };
   globalThis.figma = figmaMock({
-    collections, textStyles: [{ id: 's1', fontName: { family: 'Inter', style: 'Bold' }, fontSize: 30 }],
-    variables: [variable('brand', 'c', { l: red, d: blue }), variable('size', 'c', { l: 12, d: 12 }, 'FLOAT', ['FONT_SIZE'])],
+    collections,
+    variables: [variable('radius/brand', 'c', { l: 4, d: 10 }), variable('Border/Red', 'c', { l: red, d: red }, 'COLOR', ['ALL_SCOPES'])],
     libraries: [
-      { key: 'kit', libraryName: 'Product UI kit', variables: [variable('kitGreen', 'kc', { k: green }), variable('kitBlue', 'kc', { k: blue })] },
-      { key: 'brand', libraryName: 'Brand library', variables: [variable('libRed', 'bc', { bl: red, bx: red }), variable('libGreen', 'bc', { bl: rgb(0.1, 0.6, 0.2), bx: green }), variable('libSize', 'bc', { bl: 12, bx: 12 }, 'FLOAT', ['FONT_SIZE'])] },
+      { key: 'kit', libraryName: 'Product UI kit', variables: [variable('kitSix', 'kc', { k: 6 }), variable('kitTen', 'kc', { k: 10 })] },
+      { key: 'brand', libraryName: 'Brand library', variables: [variable('libFour', 'bc', { bl: 4, bx: 4 }), variable('libSix', 'bc', { bl: 5, bx: 6 }), variable('libRed', 'bc', { bl: red, bx: red }, 'COLOR', ['ALL_SCOPES'])] },
     ],
   });
   const ids = ['file', 'library:Brand library', 'library:Product UI kit'];
   assert.deepEqual((await designSystems()).map(s => s.id), ids, 'This file first, then libraries by name');
-  assert.deepEqual(await designSystemModes(ids), ['Light', 'Dark', 'Compact', 'Default']);
-  const tokens = await loadTokens([ids[2], ids[1], ids[0]], 'Compact'), stats = emptyStats();
-  assert.equal(tokens.name, 'this file, Product UI kit and Brand library');
-  assert.equal(tokens.textStyles.length, 1, 'Text styles come from this file');
-  assert.equal((await loadTokens([ids[1]], 'Light')).textStyles.length, 0, 'A library alone brings no text styles');
-  const vector = color => ({ type: 'VECTOR', id: 'v' + color.r + color.g + color.b, fills: [{ type: 'SOLID', color, opacity: 1 }], strokes: [], bound: {} });
-  const nodes = [vector(red), vector(green), vector(blue)];
+  const system = await loadSystem([ids[2], ids[1], ids[0]]), stats = emptyStats();
+  assert.equal(system.name, 'this file, Product UI kit and Brand library'); assert.deepEqual(system.libraries, ['Product UI kit', 'Brand library']);
+  assert.ok(system.variables.every(v => v.variable.resolvedType === 'FLOAT'), 'Only number variables are read');
+  // This file's Light has the 4 and its Dark the 10: a tie, so its default. The Brand library's Compact has both its sizes.
+  const picked = await pickModes(system, [4, 6, 10]);
+  assert.deepEqual([...picked], [['c', 'l'], ['bc', 'bx']], 'Single-mode collections need no pick');
+  assert.deepEqual((await modesOf(system, picked)).map(m => [m.name, m.isDefault]), [['Light', true], ['Compact', false]]);
+  const tokens = await tokensIn(system, picked);
+  const box = radius => ({ type: 'RECTANGLE', id: 'r' + radius, width: 100, height: 100, cornerRadius: radius, fills: [], strokes: [], bound: {}, setBoundVariable(f, v) { this.bound[f] = v.id; } });
+  const nodes = [box(4), box(6), box(10)];
   for (const node of nodes) await bindNode(node, tokens, stats);
-  // This file has no Compact mode, so it uses its default (Light): its red wins over the library's same red.
-  assert.deepEqual(nodes.map(n => n.fills[0].boundVariables?.color.id), ['brand', 'kitGreen', 'kitBlue'], 'Earlier systems win a tie');
-  assert.equal(stats.colors.size, 3); assert.equal(stats.unmatched.size, 0);
-  const listOrder = await loadTokens(ids, 'Compact'), green2 = vector(green);
-  await bindNode(green2, listOrder, emptyStats());
-  assert.equal(green2.fills[0].boundVariables.color.id, 'libGreen', 'In list order Brand library comes before Product UI kit; its Compact green is picked');
-  const text = figma.createText(); text.characters = 'Hi'; text.fontName = { family: 'Inter', style: 'Regular' }; text.setRangeFontSize(0, 2, 12); text.setRangeFills(0, 2, [{ type: 'SOLID', color: red, opacity: 1 }]);
-  await bindNode(text, listOrder, emptyStats());
-  assert.ok(text.ranges.some(r => r[0] === 'bound' && r[3] === 'fontSize' && r[4] === 'size'), 'A size in this file wins over the same size in a library');
+  assert.deepEqual(nodes.map(n => n.bound.topLeftRadius), ['radius/brand', 'kitSix', 'kitTen'], 'Earlier systems win a tie');
+  assert.equal(stats.numbers, 3);
+  const listOrder = await tokensIn(await loadSystem(ids), picked), six = box(6);
+  await bindNode(six, listOrder, emptyStats());
+  assert.equal(six.bound.topLeftRadius, 'libSix', 'In list order Brand library comes before Product UI kit; its Compact 6 is picked');
   delete globalThis.figma;
 });
 
@@ -403,10 +753,10 @@ test('the Import screens: choose a file, pick pages and options, import page by 
       if (m.type === 'ready') { send({ type: 'preferences', preferences: { preset: 'balanced', filename: 'x.pdf', importAs: 'layers', designSystem: 'lib', variableMode: 'Dark' } }); send({ type: 'command', mode: 'import' }); send({ type: 'selection', frames: [], ignored: 0 }); }
       if (m.type === 'import-fonts') send({ type: 'import-fonts', fonts: m.names.map(name => ({ name, found: null })), families: ['Inter', 'Myriad Pro', 'Poppins', 'Roboto', 'SignPainter'] });
       if (m.type === 'design-systems') send({ type: 'design-systems', systems: [{ id: 'file', name: 'This file' }, { id: 'lib', name: 'Brand library' }, { id: 'kit', name: 'Product UI kit' }] });
-      if (m.type === 'design-system-modes') send({ type: 'design-system-modes', ids: m.ids, modes: m.ids.includes('kit') ? ['Light', 'Dark', 'Compact'] : ['Light', 'Dark'] });
       if (m.type === 'import-start') send({ type: 'import-ready', requestId: m.requestId });
       if (m.type === 'import-page') send({ type: 'import-page-done', requestId: m.requestId, index: m.index });
-      if (m.type === 'import-finish') send({ type: 'import-done', requestId: m.requestId, pages: 1, system: { name: 'Brand library', mode: 'Dark' }, colors: 3, sizes: 1, strokes: 0, unmatched: 2, unmatchedNodes: ['9:1'], replaced: [{ from: 'Helvetica', to: 'Inter' }], warnings: { softMasks: 1 } });
+      if (m.type === 'import-finish') send({ type: 'import-done', requestId: m.requestId, pages: 1, frames: 2, system: { name: 'Brand library', modes: ['Dark'] },
+        numbers: 4, kept: { spacing: 0, radius: 2, border: 0 }, replaced: [{ from: 'Helvetica', to: 'Inter' }], warnings: { softMasks: 1 } });
     });</script>`;
   files.set('/import-host.html', Buffer.from(host));
   const ui = await browser.newPage({ viewport: { width: 440, height: 740 } }), errors = [];
@@ -442,9 +792,9 @@ test('the Import screens: choose a file, pick pages and options, import page by 
   assert.equal(await pick.inputValue(), 'Roboto', 'A name that is not a font goes back to the last choice');
   await pick.fill('poppins'); await pick.press('Tab');
   assert.equal(await pick.inputValue(), 'Poppins', 'An exact font name typed in is kept');
-  await panel.locator('#imp-mode option[value=Dark]').waitFor({ state: 'attached' });
+  await panel.locator('#imp-system-value').filter({ hasText: 'Brand library' }).waitFor();
   assert.equal(await panel.locator('#imp-system-value').textContent(), 'Brand library', 'A single saved design system carries over');
-  assert.equal(await panel.locator('#imp-mode').inputValue(), 'Dark', 'Remembered design system and mode');
+  assert.equal(await panel.locator('#imp-mode').count(), 0, 'There is no variable mode to pick: the plugin picks it');
   const systemButton = panel.locator('#imp-system'), systemList = panel.locator('#imp-system-list'), boxes = systemList.locator('input[type=checkbox]');
   assert.equal(await systemList.isVisible(), false);
   await systemButton.click();
@@ -454,28 +804,24 @@ test('the Import screens: choose a file, pick pages and options, import page by 
   await systemList.getByText('None').click();
   assert.deepEqual(await boxes.evaluateAll(b => b.map(x => x.checked)), [true, false, false, false], 'None clears every pick');
   assert.equal(await panel.locator('#imp-system-value').textContent(), 'None');
-  assert.equal(await panel.locator('#imp-mode-cell').isVisible(), false); assert.equal(await panel.locator('#imp-status').textContent(), '1 page ready.');
+  assert.equal(await panel.locator('#imp-status').textContent(), '1 page ready. Boxes with text will become auto-layout frames.', 'None still makes auto-layout frames');
   await systemList.getByText('None').click();
   assert.equal(await boxes.first().isChecked(), true, 'None stays on until a system is picked');
   await systemList.getByText('Brand library').click();
   assert.deepEqual(await boxes.evaluateAll(b => b.map(x => x.checked)), [false, false, true, false], 'Picking a system turns None off');
   await systemList.getByText('Product UI kit').click(); await systemList.getByText('This file').click();
   assert.equal(await panel.locator('#imp-system-value').textContent(), 'This file, Brand library, Product UI kit', 'Picks show in list order, not click order');
-  await panel.locator('#imp-mode option[value=Compact]').waitFor({ state: 'attached' });
-  assert.deepEqual(await panel.locator('#imp-mode option').allTextContents(), ['Light', 'Dark', 'Compact'], 'Modes from every picked system');
-  assert.equal(await panel.locator('#imp-mode').inputValue(), 'Dark');
-  assert.equal(await panel.locator('#imp-status').textContent(), '1 page ready. Colors and text will use this file, Brand library and Product UI kit tokens.');
+  assert.equal(await panel.locator('#imp-status').textContent(), '1 page ready. Boxes with text will become auto-layout frames. Spacing, corners and border widths will use tokens from this file, Brand library and Product UI kit. Colors and text stay as in the PDF.');
   await boxes.nth(3).press('Escape');
   assert.equal(await systemList.isVisible(), false, 'Escape closes the list'); assert.equal(await systemButton.evaluate(b => b === document.activeElement), true, 'and returns to the button');
   await systemButton.click(); await systemList.getByText('Product UI kit').click();
-  await panel.locator('#imp-mode option[value=Compact]').waitFor({ state: 'detached' });
   await panel.locator('#imp-name').click();
   assert.equal(await systemList.isVisible(), false, 'Clicking elsewhere closes the list');
-  assert.equal(await panel.locator('#imp-status').textContent(), '1 page ready. Colors and text will use this file and Brand library tokens.');
+  assert.equal(await panel.locator('#imp-status').textContent(), '1 page ready. Boxes with text will become auto-layout frames. Spacing, corners and border widths will use tokens from this file and Brand library. Colors and text stay as in the PDF.');
   assert.equal(await panel.locator('#imp-run').textContent(), 'Import 1 page');
   await panel.locator('.thumb').click(); assert.equal(await panel.locator('#imp-run').isDisabled(), true); await panel.locator('.thumb').click();
   await panel.locator('#imp-as').selectOption('images');
-  for (const id of ['#imp-system-cell', '#imp-mode-cell', '#imp-fonts-section']) assert.equal(await panel.locator(id).isVisible(), false, id + ' hides for pictures');
+  for (const id of ['#imp-system-cell', '#imp-fonts-section']) assert.equal(await panel.locator(id).isVisible(), false, id + ' hides for pictures');
   assert.equal(await panel.locator('#imp-images-note').isVisible(), true);
   await panel.locator('#imp-as').selectOption('layers');
   await panel.locator('#tab-compress').click(); assert.equal(await panel.locator('#compress-view').isVisible(), true);
@@ -484,16 +830,19 @@ test('the Import screens: choose a file, pick pages and options, import page by 
   await panel.locator('#imp-done').waitFor();
   assert.equal(await panel.locator('#imp-done-title').textContent(), '1 page imported');
   const notes = await panel.locator('#imp-notes').textContent();
-  assert.match(notes, /3 colors and 1 text size use Brand library tokens/); assert.match(notes, /Dark mode\. 2 colors had no close match/); assert.match(notes, /Helvetica now uses Inter/); assert.match(notes, /soft edges/);
-  await panel.locator('#imp-select-unmatched').click();
-  await ui.waitForFunction(() => window.sent.at(-1)?.type === 'select-nodes');
+  assert.match(notes, /4 spacing, radius and border width values use tokens from Brand library\./);
+  assert.match(notes, /Uses Dark mode, which fits this PDF best\./); assert.doesNotMatch(notes, /color/i);
+  assert.match(notes, /No corner radius tokens in Brand library, so 2 corner radii kept their values\./);
+  assert.doesNotMatch(notes, /kept the PDF's size/);
+  assert.doesNotMatch(notes, /text style/i);
+  assert.match(notes, /2 boxes became auto-layout frames\./); assert.match(notes, /Helvetica now uses Inter/); assert.match(notes, /soft edges/);
+  assert.equal(await panel.locator('#imp-select-unmatched').count(), 0, 'No colors bind, so there are no layers to review');
   const sent = await ui.evaluate(() => window.sent);
   const start = sent.find(m => m.type === 'import-start'), pageMsg = sent.find(m => m.type === 'import-page');
-  assert.deepEqual(start.options, { arrange: 'row', designSystems: ['file', 'lib'], variableMode: 'Dark', replacements: { Helvetica: 'Poppins' } });
+  assert.deepEqual(start.options, { arrange: 'row', designSystems: ['file', 'lib'], replacements: { Helvetica: 'Poppins' } });
   assert.equal(pageMsg.n, 1); assert.ok(pageMsg.page.nodes.length > 3);
-  assert.deepEqual(sent.at(-1), { type: 'select-nodes', ids: ['9:1'] });
   const prefs = sent.filter(m => m.type === 'preferences').at(-1).preferences;
-  assert.equal(prefs.mode, 'import'); assert.equal(prefs.importAs, 'layers'); assert.deepEqual(prefs.designSystems, ['file', 'lib']); assert.equal(prefs.designSystem, undefined); assert.deepEqual(prefs.replacements, { Helvetica: 'Poppins' });
+  assert.equal(prefs.mode, 'import'); assert.equal(prefs.importAs, 'layers'); assert.deepEqual(prefs.designSystems, ['file', 'lib']); assert.equal(prefs.designSystem, undefined); assert.equal(prefs.variableMode, undefined, 'An old saved mode is dropped'); assert.deepEqual(prefs.replacements, { Helvetica: 'Poppins' });
   await panel.locator('#imp-run').click();
   for (const name of ['second.pdf', 'third.pdf']) {
     await panel.locator('#imp-file').setInputFiles({ name, mimeType: 'application/pdf', buffer: files.get('/fixture.pdf') });

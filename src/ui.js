@@ -175,7 +175,7 @@ window.addEventListener('message', async e => {
   // Figma's desktop sandbox can relay messages with a different or null source.
   // Receive its documented pluginMessage envelope rather than assuming a direct parent sender.
   if (!e.data?.pluginMessage || typeof e.data.pluginMessage !== 'object') return; const msg = e.data.pluginMessage;
-  if (['import-fonts', 'design-systems', 'design-system-modes', 'import-ready', 'import-page-done', 'import-done', 'import-error'].includes(msg.type)) { importUI.onMessage(msg); return; }
+  if (['import-fonts', 'design-systems', 'import-ready', 'import-page-done', 'import-done', 'import-error'].includes(msg.type)) { importUI.onMessage(msg); return; }
   if (msg.type === 'command') { commandMode = msg.mode; if (msg.mode) setMode(msg.mode, false); return; }
   if (msg.type === 'selection') {
     const old = frames.map(f=>f.id).join('|'), selected = msg.frames || [], byId=new Map(selected.map(f=>[f.id,f]));

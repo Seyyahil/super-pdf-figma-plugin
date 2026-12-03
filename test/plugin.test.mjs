@@ -423,22 +423,24 @@ test('importing a PDF leaves Compress PDF\'s page list alone; the user\'s own se
   const source=await readFile('dist/code.js','utf8'),posted=[],events=new Map();let onmessage;
   const pageNode={type:'PAGE',selection:[],children:[]},node=(id,name)=>({id,name,type:'FRAME',visible:true,parent:pageNode});
   const mine=node('1:1','My frame'),other=node('1:2','Another frame');pageNode.selection=[mine];
-  const made=[],shape=id=>({id,type:'VECTOR',name:'Vector',visible:true,parent:pageNode});
+  // Import makes a frame for each page.
+  const made=[],createFrame=()=>{const f={...node(`9:${made.length+1}`,''),children:[],resize(w,h){this.width=w;this.height=h;}};made.push(f);return f;};
   const figma={currentPage:pageNode,root:{setRelaunchData(){}},showUI(){},on:(name,fn)=>events.set(name,fn),viewport:{bounds:{x:0,y:0,width:800,height:600},scrollAndZoomIntoView(){}},
-    getNodeByIdAsync:async id=>[mine,other,...made].find(n=>n.id===id)||shape(id),
+    createFrame,listAvailableFontsAsync:async()=>[],
     ui:{postMessage:msg=>posted.push(msg),set onmessage(fn){onmessage=fn;}}};
   vm.runInNewContext(source,{figma,__html__:'',setTimeout,clearTimeout,console});
   await onmessage({type:'ready'});
   const lists=()=>posted.filter(m=>m.type==='selection').map(m=>Array.from(m.frames,f=>f.name));
   assert.deepEqual(lists().at(-1),['My frame']);
   const before=lists().length;
-  // Import selects the frames it made (the same way at the end of an import),
-  // and its summary can select layers too.
-  made.push(node('9:1','Page 1'),node('9:2','Page 2'));
-  await onmessage({type:'select-nodes',ids:['9:1','9:2']});
+  // Import selects the frames it made at the end of an import.
+  const page={width:100,height:100,nodes:[],images:{},warnings:{}};
+  await onmessage({type:'import-start',requestId:1,options:{}});
+  for(const n of [1,2])await onmessage({type:'import-page',requestId:1,index:n-1,n,page});
+  await onmessage({type:'import-finish',requestId:1});
+  assert.equal(posted.some(m=>m.type==='import-error'),false);
   assert.deepEqual(Array.from(pageNode.selection,n=>n.name),['Page 1','Page 2'],'Import still shows what it made');
   events.get('selectionchange')();
-  await onmessage({type:'select-nodes',ids:['9:5','9:6']});events.get('selectionchange')();
   assert.equal(lists().length,before,'Compress PDF\'s list didn\'t change');
   // The next selection the user makes goes to Compress PDF as usual.
   pageNode.selection=[mine,other];events.get('selectionchange')();

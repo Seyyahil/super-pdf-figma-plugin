@@ -174,6 +174,67 @@ const overlaps = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a
 const contains = (a, b, slack = 0.5) => a[0] <= b[0] + slack && a[1] <= b[1] + slack && a[2] >= b[2] - slack && a[3] >= b[3] - slack;
 // An axis-aligned rectangle: one move, three or four lines, nothing curved.
 const isRect = d => { const m = d.match(/^M (\S+) (\S+) L (\S+) (\S+) L (\S+) (\S+) L (\S+) (\S+)(?: L (\S+) (\S+))? Z$/); if (!m || (m[9] !== undefined && (m[9] !== m[1] || m[10] !== m[2]))) return false; const v = m.slice(1, 9).map(Number); return (v[0] === v[2] && v[3] === v[5] && v[4] === v[6] && v[7] === v[1]) || (v[1] === v[3] && v[2] === v[4] && v[5] === v[7] && v[6] === v[0]); };
+// A box: one closed outline of straight sides along x and y, where each
+// corner is square or a quarter round of its own size, as Figma draws a
+// rectangle. A corner may be drawn as more than one curve. Text and icons
+// sitting in one can become an auto-layout frame with the box's fill, border
+// and corners. Gives the corner radii: top left, top right, bottom right,
+// bottom left.
+function boxShape(d, bounds) {
+  const [x0, y0, x1, y1] = bounds, w = x1 - x0, h = y1 - y0, tol = 0.6, t = d.split(' ');
+  if (Math.min(w, h) < 12) return null;
+  const pts = [], curved = [];
+  let i = 0, closed = false;
+  const num = () => Number(t[i++]), near = (p, q) => Math.abs(p[0] - q[0]) < tol && Math.abs(p[1] - q[1]) < tol;
+  while (i < t.length) {
+    const c = t[i++];
+    if (closed) { if (c === 'Z') continue; return null; }
+    if (c === 'M') { if (pts.length) return null; pts.push([num(), num()]); }
+    else if (c === 'L' || c === 'C' || c === 'Q') { if (c !== 'L') i += c === 'C' ? 4 : 2; const p = [num(), num()]; if (!pts.length) return null; if (!near(p, pts[pts.length - 1])) { pts.push(p); curved.push(c !== 'L'); } }
+    else if (c === 'Z') closed = true;
+    else return null;
+  }
+  if (pts.length < 3) return null;
+  // Closed: the last point is the first, or a straight side back to it.
+  if (near(pts[pts.length - 1], pts[0])) pts.pop(); else if (closed) curved.push(false); else return null;
+  const n = pts.length;
+  if (curved.length !== n) return null;
+  const edges = p => [Math.abs(p[1] - y0) < tol && 'top', Math.abs(p[0] - x1) < tol && 'right', Math.abs(p[1] - y1) < tol && 'bottom', Math.abs(p[0] - x0) < tol && 'left'].filter(Boolean);
+  // Start where a side or a corner starts: at a point on an edge.
+  const first = pts.findIndex(p => edges(p).length);
+  if (first < 0) return null;
+  const at = k => pts[(first + k) % n], isCurve = k => curved[(first + k) % n];
+  const CORNERS = { 'top left': 0, 'left top': 0, 'top right': 1, 'right top': 1, 'right bottom': 2, 'bottom right': 2, 'bottom left': 3, 'left bottom': 3 };
+  const radii = [null, null, null, null];
+  let run = null;
+  for (let k = 0; k < n; k++) {
+    const a = at(k), b = at(k + 1), ea = edges(a), eb = edges(b);
+    if (!isCurve(k)) {
+      // A straight side: along x or y, on one of the box's edges.
+      if (run) return null;
+      const side = Math.abs(a[1] - b[1]) < tol ? ['top', 'bottom'] : Math.abs(a[0] - b[0]) < tol ? ['left', 'right'] : null;
+      if (!side || !side.some(e => ea.includes(e) && eb.includes(e))) return null;
+      continue;
+    }
+    // A corner: curves from a point on one edge to a point on the next.
+    if (!run) { if (ea.length !== 1) return null; run = { from: a, edge: ea[0] }; }
+    if (!eb.length) continue;
+    if (eb.includes(run.edge)) return null;
+    const corner = eb.map(e => CORNERS[run.edge + ' ' + e]).find(c => c !== undefined);
+    if (corner === undefined || radii[corner] !== null) return null;
+    const dx = Math.abs(b[0] - run.from[0]), dy = Math.abs(b[1] - run.from[1]), r = (dx + dy) / 2;
+    if (dx < tol || Math.abs(dx - dy) > Math.max(tol, 0.08 * r) || r > Math.min(w, h) / 2 + tol) return null;
+    radii[corner] = round(Math.min(r, Math.min(w, h) / 2));
+    run = null;
+  }
+  if (run) return null;
+  // A corner with no curve is square, and its point is on the outline.
+  const points = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  for (let c = 0; c < 4; c++) if (radii[c] === null) { if (!pts.some(p => near(p, points[c]))) return null; radii[c] = 0; }
+  return { radii };
+}
+// A path whose outline changed: whether it's still a box.
+function withBox(node) { const box = node.type === 'path' && boxShape(node.d, node.bounds); delete node.box; return box ? { ...node, box } : node; }
 const invertColor = hex => '#' + [1, 3, 5].map(i => (255 - parseInt(hex.slice(i, i + 2), 16)).toString(16).padStart(2, '0')).join('');
 const union = (a, b) => a ? [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])] : b.slice();
 const intersect = (a, b) => { if (!a || !b) return null; const r = [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])]; return r[0] <= r[2] && r[1] <= r[3] ? r : null; };
@@ -211,15 +272,16 @@ export async function readPage(doc, n) {
     if (!path || !visible()) return path;
     const fill = kind.includes('f') ? fillPaint() : null, stroke = kind.includes('s') ? strokePaint() : null;
     if (!fill && !stroke) return path;
-    const container = state.container, last = container[container.length - 1];
+    const container = state.container, last = container[container.length - 1], box = boxShape(path.d, path.bounds);
     // Neighbouring fills with the same paint become one layer, as long as their
     // outlines don't overlap, which keeps big outlined-text pages light in Figma.
-    if (fill && !stroke && last?.type === 'path' && !last.stroke && last.rule === rule && last.blend === state.blend && JSON.stringify(last.fill) === JSON.stringify(fill) && last.parts < 4000 && !last.parts_bounds.some(b => overlaps(b, path.bounds))) {
+    // Boxes stay apart: each can become a frame around what sits in it.
+    if (fill && !stroke && !box && last?.type === 'path' && !last.box && !last.stroke && last.rule === rule && last.blend === state.blend && JSON.stringify(last.fill) === JSON.stringify(fill) && last.parts < 4000 && !last.parts_bounds.some(b => overlaps(b, path.bounds))) {
       last.d += ' ' + path.d; last.bounds = union(last.bounds, path.bounds); last.parts++; last.parts_bounds.push(path.bounds);
       return path;
     }
     const s = scaleOf(m);
-    container.push({ type: 'path', d: path.d, bounds: path.bounds, rule, fill, stroke, blend: state.blend, parts: 1, parts_bounds: [path.bounds],
+    container.push({ type: 'path', d: path.d, bounds: path.bounds, rule, fill, stroke, blend: state.blend, parts: 1, parts_bounds: [path.bounds], ...(box ? { box } : {}),
       ...(stroke ? { strokeWeight: round(Math.max(state.lineWidth * s, 0.25)), cap: state.cap, join: state.join, miter: state.miter, dash: state.dash.map(v => round(v * s)) } : {}) });
     return path;
   }
@@ -456,7 +518,7 @@ function finish(nodes, view) {
         // mask's own shape filled: the way PDFs paint a gradient-filled shape.
         const [only] = node.children;
         if (node.children.length === 1 && only.type === 'path' && !only.stroke && isRect(only.d) && contains(only.bounds, intersect(node.bounds, view) || node.bounds, 0.01)) {
-          out.push({ ...only, d: node.d, bounds: node.bounds, rule: node.rule }); continue;
+          out.push(withBox({ ...only, d: node.d, bounds: node.bounds, rule: node.rule })); continue;
         }
       }
       out.push(node);
@@ -487,7 +549,7 @@ function cutTo(node, box, view) {
   if (!intersect(box, seen)) return null;
   switch (node.type) {
     case 'path': if (node.stroke) return contains(box, seen) && node; // falls through for fills
-    case 'clip': { const cut = cutPath(node.d, box); return cut && { ...node, d: cut.d, bounds: cut.bounds }; }
+    case 'clip': { const cut = cutPath(node.d, box); return cut && withBox({ ...node, d: cut.d, bounds: cut.bounds }); }
     case 'image': {
       const crop = intersect(box, bounds);
       if (upright(node.matrix)) return { ...node, crop };

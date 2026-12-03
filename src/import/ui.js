@@ -12,6 +12,7 @@ const ICON = {
   warn: '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true"><path d="M6.5 1.5l5.2 9.5H1.3z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M6.5 5v2.6M6.5 9.1v.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>',
   info: '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true"><circle cx="6.5" cy="6.5" r="5" stroke="currentColor" stroke-width="1.2"/><path d="M6.5 6v3.2M6.5 4v.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>',
   token: '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true"><path d="M6.5 1.2l4.6 2.65v5.3L6.5 11.8 1.9 9.15v-5.3z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="6.5" cy="6.5" r="1.4" fill="currentColor"/></svg>',
+  layout: '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="10" height="8" rx="2" stroke="currentColor" stroke-width="1.2"/><path d="M4 6.5h5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>',
   chevron: '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2.5 3.8L5 6.3l2.5-2.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   spin: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><circle cx="6" cy="6" r="4.2" stroke="currentColor" stroke-width="1.4" stroke-dasharray="18 9"/></svg>',
 };
@@ -25,7 +26,7 @@ const WARNINGS = {
 
 export function createImportUI({ post, setBusy, savePrefs }) {
   let pdf = null, file = null, selected = [], state = 'choose', job = 0, cancelled = false, busy = false;
-  let fontList = [], families = [], systems = null, prefs = { importAs: 'layers', arrange: 'row', designSystems: null, variableMode: null, replacements: {} };
+  let fontList = [], families = [], systems = null, prefs = { importAs: 'layers', arrange: 'row', designSystems: null, replacements: {} };
   const waiting = new Map(), picker = createFontPicker(() => families);
   const wait = (type, requestId) => new Promise((resolve, reject) => waiting.set(type + ':' + (requestId ?? ''), { resolve, reject }));
 
@@ -46,7 +47,7 @@ export function createImportUI({ post, setBusy, savePrefs }) {
       run.disabled = !count;
       const names = picked().map(id => id === 'file' ? 'this file' : systems.find(s => s.id === id).name);
       status(!count ? 'Select at least one page.' : prefs.importAs === 'images' ? `${plural(count, 'page')} ready to import as pictures.`
-        : names.length ? `${plural(count, 'page')} ready. Colors and text will use ${listed(names)} tokens.` : `${plural(count, 'page')} ready.`);
+        : `${plural(count, 'page')} ready. Boxes with text will become auto-layout frames.${names.length ? ` Spacing, corners and border widths will use tokens from ${listed(names)}. Colors and text stay as in the PDF.` : ''}`);
     } else if (state === 'importing') { run.textContent = 'Cancel'; status('Importing. Keep this window open.'); }
     else if (state === 'done') { run.textContent = 'Import another PDF'; status('Done. The PDF file was not changed.'); }
     else if (state === 'reading') { run.textContent = 'Import PDF'; run.disabled = true; }
@@ -140,8 +141,7 @@ export function createImportUI({ post, setBusy, savePrefs }) {
     post({ type: 'design-systems' });
     systems = (await wait('design-systems')).systems.filter(s => s.id !== 'none');
     if (!prefs.designSystems) prefs.designSystems = systems.length ? [systems[0].id] : [];
-    renderSystems();
-    await loadModes();
+    renderSystems(); options(); footer();
   }
   function renderSystems() {
     const list = $('imp-system-list'), ids = picked();
@@ -151,7 +151,7 @@ export function createImportUI({ post, setBusy, savePrefs }) {
       if (kind) label.append(Object.assign(document.createElement('span'), { className: 'muted small', textContent: kind }));
       return [label, box];
     };
-    const changed = () => { savePrefs(); systemValue(); loadModes(); };
+    const changed = () => { savePrefs(); systemValue(); footer(); };
     // None clears every pick; checking a system turns None off.
     const [noneRow, none] = row('None', '', !ids.length);
     const rows = systems.map(s => {
@@ -167,7 +167,7 @@ export function createImportUI({ post, setBusy, savePrefs }) {
     };
     list.replaceChildren(noneRow, Object.assign(document.createElement('hr'), { ariaHidden: 'true' }), ...rows);
     const note = document.createElement('p'); note.className = 'muted small';
-    note.textContent = !systems.length ? 'This file and its added libraries have no variables.' : systems.length > 1 ? 'Colors and sizes match across every system checked. Where two match, the one higher in this list is used.' : '';
+    note.textContent = !systems.length ? 'This file and its added libraries have no number variables.' : systems.length > 1 ? 'Each value takes the closest token across every system checked. Where two match exactly, the one higher in this list is used.' : '';
     if (note.textContent) list.append(note);
     systemValue();
   }
@@ -176,27 +176,10 @@ export function createImportUI({ post, setBusy, savePrefs }) {
     $('imp-system-list').hidden = !open; $('imp-system').setAttribute('aria-expanded', String(open));
     if (open) $('imp-system-list').querySelector('input')?.focus();
   }
-  async function loadModes() {
-    const ids = picked(), key = ids.join(','), select = $('imp-mode');
-    if (!ids.length) { select.replaceChildren(); options(); footer(); return; }
-    select.replaceChildren(Object.assign(document.createElement('option'), { textContent: 'Loading…' }));
-    options(); footer();
-    post({ type: 'design-system-modes', ids });
-    let reply;
-    try { reply = await wait('design-system-modes'); } catch { select.replaceChildren(); options(); return; }
-    if (picked().join(',') !== key) return;
-    // An answer to an earlier choice: ask again for this one.
-    if (reply.ids.join(',') !== key) return loadModes();
-    select.replaceChildren(...reply.modes.map(m => Object.assign(document.createElement('option'), { value: m, textContent: m })));
-    if (reply.modes.includes(prefs.variableMode)) select.value = prefs.variableMode;
-    prefs.variableMode = select.value || null;
-    options(); footer();
-  }
   function options() {
     const images = prefs.importAs === 'images';
     $('imp-as').value = prefs.importAs; $('imp-arrange').value = prefs.arrange;
     $('imp-system-cell').hidden = images;
-    $('imp-mode-cell').hidden = images || !picked().length || $('imp-mode').options.length < 2;
     if (images) systemList(false);
     $('imp-images-note').hidden = !images;
     $('imp-fonts-section').hidden = images || !fontList.length;
@@ -223,7 +206,7 @@ export function createImportUI({ post, setBusy, savePrefs }) {
       $('imp-pages-list').innerHTML = rows.slice(-6).join('');
     };
     try {
-      post({ type: 'import-start', requestId, options: { arrange: prefs.arrange, designSystems: images ? [] : picked(), variableMode: $('imp-mode').value, replacements: prefs.replacements } });
+      post({ type: 'import-start', requestId, options: { arrange: prefs.arrange, designSystems: images ? [] : picked(), replacements: prefs.replacements } });
       await wait('import-ready', requestId);
       for (let i = 0; i < pages.length && !cancelled; i++) {
         progress(i, 'Reading page');
@@ -248,18 +231,20 @@ export function createImportUI({ post, setBusy, savePrefs }) {
     const note = (icon, cls, html) => notes.push(`<div><span class="icon-slot ${cls}" style="margin-top:2px">${icon}</span><div class="grow">${html}</div></div>`);
     const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
     if (summary.system) {
-      const bound = [summary.colors && plural(summary.colors, 'color'), summary.sizes && plural(summary.sizes, 'text size'), summary.strokes && plural(summary.strokes, 'stroke width')].filter(Boolean);
-      const line = bound.length ? `${bound.join(' and ')} use ${esc(summary.system.name)} tokens.` : `Nothing matched ${esc(summary.system.name)} tokens closely enough.`;
-      const more = [summary.system.mode ? `${esc(summary.system.mode)} mode.` : '', summary.unmatched ? `${plural(summary.unmatched, 'color')} had no close match and kept ${summary.unmatched === 1 ? 'its value' : 'their values'}.` : ''].filter(Boolean).join(' ');
-      note(ICON.token, 'ok', `<div>${line}</div>${more ? `<div class="muted" style="margin-top:2px">${more}</div>` : ''}${summary.unmatchedNodes.length ? '<button class="link" id="imp-select-unmatched" style="margin-top:4px">Select those layers</button>' : ''}`);
+      const s = summary, name = esc(s.system.name), them = (n, one, many) => n === 1 ? one : many;
+      const line = s.numbers ? `${them(s.numbers, '1 spacing, radius or border width value uses', `${s.numbers} spacing, radius and border width values use`)} tokens from ${name}.` : `Nothing could use tokens from ${name}.`;
+      const modes = (s.system.modes ?? []).map(esc);
+      const more = modes.length ? `Uses ${listed(modes)} ${modes.length === 1 ? 'mode, which fits' : 'modes, which fit'} this PDF best.` : '';
+      note(ICON.token, 'ok', `<div>${line}</div>${more ? `<div class="muted" style="margin-top:2px">${more}</div>` : ''}`);
+      const kept = [['spacing', 'spacing', n => them(n, 'padding or gap', 'paddings and gaps')], ['radius', 'corner radius', n => them(n, 'corner radius', 'corner radii')], ['border', 'border width', n => them(n, 'border width', 'border widths')]];
+      for (const [key, what, noun] of kept) if (s.kept?.[key]) note(ICON.info, 'muted', `No ${what} tokens in ${name}, so ${s.kept[key]} ${noun(s.kept[key])} kept ${them(s.kept[key], 'its value', 'their values')}.`);
     }
+    if (summary.frames) note(ICON.layout, 'ok', summary.frames === 1 ? '1 box became an auto-layout frame.' : `${summary.frames} boxes became auto-layout frames.`);
     for (const { from, to } of summary.replaced) note(ICON.warn, 'warn', `${esc(from)} now uses ${esc(to)}, so line breaks may differ.`);
     for (const [key, count] of Object.entries(summary.warnings || {})) if (count && WARNINGS[key]) note(ICON.info, 'muted', WARNINGS[key]);
     if (cancelled) note(ICON.info, 'muted', 'Import was cancelled. The pages above are on the canvas.');
     if (error) note(ICON.warn, 'error', esc(error));
     $('imp-notes').innerHTML = notes.join('');
-    const select = $('imp-select-unmatched');
-    if (select) select.onclick = () => post({ type: 'select-nodes', ids: summary.unmatchedNodes });
     show('done');
   }
 
@@ -277,7 +262,6 @@ export function createImportUI({ post, setBusy, savePrefs }) {
   pick.onkeydown = e => { if (e.key === 'Escape' && !$('imp-system-list').hidden) { e.preventDefault(); e.stopPropagation(); systemList(false); $('imp-system').focus(); } };
   pick.addEventListener('focusout', e => { if (e.relatedTarget && !pick.contains(e.relatedTarget)) systemList(false); });
   document.addEventListener('mousedown', e => { if (!pick.contains(e.target)) systemList(false); });
-  $('imp-mode').onchange = () => { prefs.variableMode = $('imp-mode').value; savePrefs(); };
   $('imp-run').onclick = run;
   show('choose');
 
@@ -293,7 +277,7 @@ export function createImportUI({ post, setBusy, savePrefs }) {
       waiter.resolve(msg);
     },
     opened() { if (pdf && state === 'ready') loadSystems(); },
-    get prefs() { return { importAs: prefs.importAs, arrange: prefs.arrange, designSystems: prefs.designSystems ?? undefined, variableMode: prefs.variableMode, replacements: prefs.replacements }; },
+    get prefs() { return { importAs: prefs.importAs, arrange: prefs.arrange, designSystems: prefs.designSystems ?? undefined, replacements: prefs.replacements }; },
     applyPrefs(p) {
       if (busy) return;
       if (p.importAs === 'images' || p.importAs === 'layers') prefs.importAs = p.importAs;
@@ -301,10 +285,9 @@ export function createImportUI({ post, setBusy, savePrefs }) {
       // Older versions saved one choice as designSystem; it becomes the first pick.
       if (Array.isArray(p.designSystems)) prefs.designSystems = p.designSystems.filter(id => typeof id === 'string');
       else if (typeof p.designSystem === 'string') prefs.designSystems = p.designSystem === 'none' ? [] : [p.designSystem];
-      if (systems) { renderSystems(); loadModes(); }
-      if (typeof p.variableMode === 'string') prefs.variableMode = p.variableMode;
+      if (systems) renderSystems();
       if (p.replacements && typeof p.replacements === 'object') prefs.replacements = { ...p.replacements };
-      options();
+      options(); footer();
     },
     get busy() { return busy; },
   };

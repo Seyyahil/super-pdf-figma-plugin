@@ -21,12 +21,11 @@
   var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
 
   // src/import/tokens.ts
-  var emptyStats = () => ({ colors: /* @__PURE__ */ new Set(), sizes: /* @__PURE__ */ new Set(), strokes: /* @__PURE__ */ new Set(), unmatched: /* @__PURE__ */ new Set(), unmatchedNodes: [] });
+  var emptyStats = () => ({ numbers: 0, kept: { spacing: 0, radius: 0, border: 0 }, frames: 0, modes: /* @__PURE__ */ new Set() });
   var LIBRARY = "library:";
   async function designSystems() {
     const list = [];
-    const local = await figma.variables.getLocalVariablesAsync(), styles = await figma.getLocalTextStylesAsync();
-    if (local.length || styles.length) list.push({ id: "file", name: "This file" });
+    if ((await figma.variables.getLocalVariablesAsync("FLOAT")).length) list.push({ id: "file", name: "This file" });
     try {
       const names = new Set((await figma.teamLibrary.getAvailableLibraryVariableCollectionsAsync()).map((c) => c.libraryName));
       for (const name of [...names].sort()) list.push({ id: LIBRARY + name, name });
@@ -37,136 +36,164 @@
   var systemIds = (ids) => [...new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => id === "file" || id.startsWith(LIBRARY)))].sort((a, b) => +(b === "file") - +(a === "file"));
   var nameOf = (id) => id === "file" ? "this file" : id.slice(LIBRARY.length);
   var listed = (names) => names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
-  async function variablesOf(id, firstOnly = false) {
-    if (id === "file") return figma.variables.getLocalVariablesAsync();
+  async function variablesOf(id) {
+    if (id === "file") return figma.variables.getLocalVariablesAsync("FLOAT");
     if (!id.startsWith(LIBRARY)) return [];
     const name = id.slice(LIBRARY.length), result = [];
     for (const collection of (await figma.teamLibrary.getAvailableLibraryVariableCollectionsAsync()).filter((c) => c.libraryName === name)) {
       for (const v of await figma.teamLibrary.getVariablesInLibraryCollectionAsync(collection.key)) {
-        if (v.resolvedType !== "COLOR" && v.resolvedType !== "FLOAT") continue;
+        if (v.resolvedType !== "FLOAT") continue;
         try {
           result.push(await figma.variables.importVariableByKeyAsync(v.key));
         } catch (e) {
           continue;
         }
-        if (firstOnly) break;
       }
     }
     return result;
   }
-  async function designSystemModes(ids) {
-    const names = /* @__PURE__ */ new Set(), seen = /* @__PURE__ */ new Set();
-    for (const id of systemIds(ids)) {
-      for (const variable of await variablesOf(id, true)) {
-        if (seen.has(variable.variableCollectionId)) continue;
-        seen.add(variable.variableCollectionId);
-        const collection = await figma.variables.getVariableCollectionByIdAsync(variable.variableCollectionId);
-        collection == null ? void 0 : collection.modes.forEach((m) => names.add(m.name));
-      }
-    }
-    return [...names];
-  }
-  async function resolve(variable, mode, depth = 0) {
-    var _a, _b;
-    const collection = await figma.variables.getVariableCollectionByIdAsync(variable.variableCollectionId);
-    if (!collection) return null;
-    const modeId = (_b = (_a = collection.modes.find((m) => m.name === mode)) == null ? void 0 : _a.modeId) != null ? _b : collection.defaultModeId;
-    const value = variable.valuesByMode[modeId];
-    if (value && typeof value === "object" && "type" in value && value.type === "VARIABLE_ALIAS") {
-      const target = depth < 8 ? await figma.variables.getVariableByIdAsync(value.id) : null;
-      return target ? resolve(target, mode, depth + 1) : null;
-    }
-    return value != null ? value : null;
-  }
-  function oklab({ r, g, b }) {
-    const lin = (c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-    const R = lin(r), G = lin(g), B = lin(b);
-    const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B), m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B), s = Math.cbrt(0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B);
-    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
-  }
-  var VISIBLE = 0.02;
-  async function loadTokens(ids, mode) {
+  async function loadSystem(ids) {
     const list = systemIds(ids);
     if (!list.length) return null;
-    const colors = [], numbers = [], seen = /* @__PURE__ */ new Set();
+    const variables = [], seen = /* @__PURE__ */ new Set();
     for (const [rank, id] of list.entries()) {
       for (const variable of await variablesOf(id)) {
         if (seen.has(variable.id)) continue;
         seen.add(variable.id);
-        const value = await resolve(variable, mode);
-        if (variable.resolvedType === "COLOR" && value && typeof value === "object" && "r" in value) colors.push({ variable, lab: oklab(value), alpha: "a" in value ? value.a : 1, scopes: variable.scopes, rank });
-        else if (variable.resolvedType === "FLOAT" && typeof value === "number") numbers.push({ variable, value, scopes: variable.scopes, rank });
+        variables.push({ variable, rank });
       }
     }
-    const textStyles = list.includes("file") ? await figma.getLocalTextStylesAsync() : [];
-    return { name: listed(list.map(nameOf)), mode, colors, numbers, textStyles };
+    return { name: listed(list.map(nameOf)), libraries: list.filter((id) => id !== "file").map(nameOf), variables, collections: /* @__PURE__ */ new Map(), cache: /* @__PURE__ */ new Map() };
   }
-  var allows = (scopes, wanted) => scopes.includes("ALL_SCOPES") || scopes.some((s) => wanted.includes(s));
-  function nearestColor(paint, tokens, wanted) {
-    var _a, _b;
-    const lab = oklab(paint.color), alpha = (_a = paint.opacity) != null ? _a : 1;
-    let best = null, distance = VISIBLE;
-    for (const token of tokens.colors) {
-      if (best && token.rank > best.rank) break;
-      if (!allows(token.scopes, wanted) || Math.abs(token.alpha - alpha) > 0.01) continue;
-      const d = Math.hypot(lab[0] - token.lab[0], lab[1] - token.lab[1], lab[2] - token.lab[2]);
-      if (d < distance) {
-        distance = d;
-        best = token;
-      }
+  async function collectionOf(system, id) {
+    var _a;
+    if (!system.collections.has(id)) system.collections.set(id, await figma.variables.getVariableCollectionByIdAsync(id));
+    return (_a = system.collections.get(id)) != null ? _a : null;
+  }
+  async function resolve(system, variable, modes, depth = 0) {
+    var _a;
+    const collection = await collectionOf(system, variable.variableCollectionId);
+    if (!collection) return null;
+    const value = variable.valuesByMode[(_a = modes.get(variable.variableCollectionId)) != null ? _a : collection.defaultModeId];
+    if (value && typeof value === "object" && "type" in value && value.type === "VARIABLE_ALIAS") {
+      const target = depth < 8 ? await figma.variables.getVariableByIdAsync(value.id) : null;
+      return target ? resolve(system, target, modes, depth + 1) : null;
     }
-    return (_b = best == null ? void 0 : best.variable) != null ? _b : null;
+    return value != null ? value : null;
   }
-  var hex = ({ r, g, b }) => "#" + [r, g, b].map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("");
-  function bindPaints(paints, tokens, wanted, stats, nodeId) {
-    return paints.map((paint) => {
-      if (paint.type !== "SOLID") return paint;
-      const variable = nearestColor(paint, tokens, wanted);
-      if (!variable) {
-        stats.unmatched.add(hex(paint.color));
-        if (!stats.unmatchedNodes.includes(nodeId)) stats.unmatchedNodes.push(nodeId);
-        return paint;
-      }
-      stats.colors.add(hex(paint.color));
-      return figma.variables.setBoundVariableForPaint(paint, "color", variable);
-    });
-  }
-  var exact = (tokens, value, wanted) => {
-    var _a, _b;
-    return (_b = (_a = tokens.numbers.find((t) => allows(t.scopes, wanted) && Math.abs(t.value - value) < 0.01)) == null ? void 0 : _a.variable) != null ? _b : null;
-  };
-  async function bindNode(node, tokens, stats) {
-    if (node.type === "TEXT") {
-      for (const segment of node.getStyledTextSegments(["fills", "fontSize", "fontName"])) {
-        const style = tokens.textStyles.find((s) => s.fontName.family === segment.fontName.family && s.fontName.style === segment.fontName.style && Math.abs(s.fontSize - segment.fontSize) < 0.01);
-        if (style) {
-          await node.setRangeTextStyleIdAsync(segment.start, segment.end, style.id);
-          stats.sizes.add(segment.fontSize);
-        } else {
-          const size = exact(tokens, segment.fontSize, ["FONT_SIZE"]);
-          if (size) {
-            node.setRangeBoundVariable(segment.start, segment.end, "fontSize", size);
-            stats.sizes.add(segment.fontSize);
-          }
+  var hundredths = (v) => Math.round(v * 100) / 100;
+  async function pickModes(system, numbers) {
+    const picked = /* @__PURE__ */ new Map(), sizes = [...new Set(numbers.map(hundredths))];
+    for (const id of new Set(system.variables.map((v) => v.variable.variableCollectionId))) {
+      const collection = await collectionOf(system, id);
+      if (!collection || collection.modes.length < 2) continue;
+      const own = system.variables.filter((v) => v.variable.variableCollectionId === id);
+      const order = [...collection.modes].sort((a, b) => +(b.modeId === collection.defaultModeId) - +(a.modeId === collection.defaultModeId));
+      let best = collection.defaultModeId, top = -1;
+      for (const mode of order) {
+        const modes = new Map(picked).set(id, mode.modeId), values = /* @__PURE__ */ new Set();
+        for (const { variable } of own) {
+          const value = await resolve(system, variable, modes);
+          if (typeof value === "number") values.add(hundredths(value));
         }
-        node.setRangeFills(segment.start, segment.end, bindPaints(segment.fills, tokens, ["ALL_FILLS", "TEXT_FILL"], stats, node.id));
+        const score = sizes.filter((n) => values.has(n)).length;
+        if (score > top) {
+          top = score;
+          best = mode.modeId;
+        }
       }
+      picked.set(id, best);
+    }
+    return picked;
+  }
+  async function modesOf(system, picked) {
+    var _a, _b;
+    const list = [];
+    for (const [id, modeId] of picked) {
+      const collection = await collectionOf(system, id);
+      if (collection) list.push({ id, collection, modeId, name: (_b = (_a = collection.modes.find((m) => m.modeId === modeId)) == null ? void 0 : _a.name) != null ? _b : "", isDefault: modeId === collection.defaultModeId });
+    }
+    return list;
+  }
+  async function tokensIn(system, picked) {
+    const key = JSON.stringify([...picked].sort()), cached = system.cache.get(key);
+    if (cached) return cached;
+    const tokens = { numbers: [] };
+    for (const { variable, rank } of system.variables) {
+      const value = await resolve(system, variable, picked);
+      if (variable.resolvedType === "FLOAT" && typeof value === "number") tokens.numbers.push({ variable, value, scopes: variable.scopes, rank, component: wordsOf(variable.name).some((w) => COMPONENT.has(w)) });
+    }
+    system.cache.set(key, tokens);
+    return tokens;
+  }
+  var COMPONENT = new Set("component components button buttons btn cta link links input inputs field fields form checkbox radio toggle switch chip chips badge badges tab tabs tooltip tooltips menu menus dropdown select slider modal dialog nav navigation navbar avatar toast snackbar card cards interactive action actions control controls hover hovered pressed active focus focused disabled selected visited".split(" "));
+  var wordsOf = (name) => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  var NAMED = {
+    GAP: /spac|gap|pad|margin|inset|gutter/i,
+    CORNER_RADIUS: /radi|round|corner/i,
+    STROKE_FLOAT: /border|stroke|outline/i,
+    FONT_SIZE: /(font|text|type)[^a-z]?size|size[^a-z]?(font|text)/i,
+    LINE_HEIGHT: /line[^a-z]?height|leading/i,
+    LETTER_SPACING: /letter|tracking/i,
+    PARAGRAPH_SPACING: /paragraph/i,
+    FONT_WEIGHT: /weight/i
+  };
+  var ORDER = ["CORNER_RADIUS", "FONT_SIZE", "LINE_HEIGHT", "LETTER_SPACING", "PARAGRAPH_SPACING", "FONT_WEIGHT", "STROKE_FLOAT", "GAP"];
+  var namedFor = (name) => {
+    var _a;
+    return (_a = ORDER.find((use) => NAMED[use].test(name) && !(use === "GAP" && /font|line|letter|paragraph|text/i.test(name)))) != null ? _a : null;
+  };
+  function meantFor(token, scope) {
+    if (token.component) return 0;
+    const named = namedFor(token.variable.name), scopes = token.scopes;
+    if (scopes.includes(scope) && !(named && named !== scope && !scopes.includes(named))) return 1;
+    if (named !== scope) return 0;
+    return scopes.includes("ALL_SCOPES") ? 1 : 2;
+  }
+  function numberFor(tokens, value, scope, pill = 0) {
+    const meant = tokens.numbers.filter((t) => meantFor(t, scope) === 1), list = meant.length ? meant : tokens.numbers.filter((t) => meantFor(t, scope) === 2);
+    if (!list.length) return "none";
+    const exact = list.find((t) => Math.abs(t.value - value) < 0.01);
+    if (exact) return exact.variable;
+    if (Math.abs(value) < 0.01) return null;
+    if (pill) {
+      const round = list.filter((t) => t.value >= pill - 0.5).sort((a, b) => a.value - b.value)[0];
+      if (round) return round.variable;
+    }
+    return list.reduce((a, b) => Math.abs(b.value - value) < Math.abs(a.value - value) ? b : a).variable;
+  }
+  function bindNumber(node, fields, value, scope, kind, tokens, stats, pill = 0) {
+    const found = numberFor(tokens, value, scope, pill);
+    if (found === "none") {
+      if (Math.abs(value) > 0.01) stats.kept[kind]++;
       return;
     }
-    if (node.type !== "VECTOR") return;
-    if (Array.isArray(node.fills) && node.fills.length) node.fills = bindPaints(node.fills, tokens, ["ALL_FILLS", "SHAPE_FILL"], stats, node.id);
-    if (node.strokes.length) {
-      node.strokes = bindPaints(node.strokes, tokens, ["STROKE_COLOR"], stats, node.id);
-      const weight = typeof node.strokeWeight === "number" ? exact(tokens, node.strokeWeight, ["STROKE_FLOAT"]) : null;
-      if (weight) {
-        node.setBoundVariable("strokeWeight", weight);
-        stats.strokes.add(node.strokeWeight);
+    if (!found) return;
+    for (const field of fields) node.setBoundVariable(field, found);
+    stats.numbers++;
+  }
+  function bindNode(node, tokens, stats) {
+    var _a;
+    if (node.type !== "VECTOR" && node.type !== "RECTANGLE" && node.type !== "FRAME") return;
+    if (node.strokes.length && typeof node.strokeWeight === "number") bindNumber(node, ["strokeWeight"], node.strokeWeight, "STROKE_FLOAT", "border", tokens, stats);
+    if (node.type !== "VECTOR") {
+      const half = Math.min(node.width, node.height) / 2, sizes = /* @__PURE__ */ new Map();
+      for (const field of ["topLeftRadius", "topRightRadius", "bottomRightRadius", "bottomLeftRadius"]) {
+        const value = typeof node[field] === "number" ? node[field] : typeof node.cornerRadius === "number" ? node.cornerRadius : 0;
+        if (value > 0.01) {
+          const key = Math.round(value * 100) / 100;
+          sizes.set(key, [...(_a = sizes.get(key)) != null ? _a : [], field]);
+        }
       }
+      for (const [value, fields] of sizes) bindNumber(node, fields, value, "CORNER_RADIUS", "radius", tokens, stats, value >= half - 0.5 ? half : 0);
+    }
+    if (node.type === "FRAME" && node.layoutMode !== "NONE") {
+      for (const field of ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "itemSpacing"]) if (node[field] > 0.01) bindNumber(node, [field], node[field], "GAP", "spacing", tokens, stats);
     }
   }
 
   // src/import/build.ts
-  var rgb = (hex2) => ({ r: parseInt(hex2.slice(1, 3), 16) / 255, g: parseInt(hex2.slice(3, 5), 16) / 255, b: parseInt(hex2.slice(5, 7), 16) / 255 });
+  var rgb = (hex) => ({ r: parseInt(hex.slice(1, 3), 16) / 255, g: parseInt(hex.slice(3, 5), 16) / 255, b: parseInt(hex.slice(5, 7), 16) / 255 });
   var clamp01 = (v) => Math.max(0, Math.min(1, v));
   function invert(m) {
     const [[a, c, e], [b, d, f]] = m, det = a * d - b * c || 1e-9;
@@ -197,19 +224,8 @@
       return String(Math.round(value * 100) / 100);
     }).join(" ");
   }
-  async function buildPath(item, parent, ctx) {
+  function paintShape(node, item) {
     var _a, _b, _c, _d, _e;
-    const node = figma.createVector();
-    parent.appendChild(node);
-    node.vectorPaths = [{ windingRule: item.rule, data: shift(item.d, -item.bounds[0], -item.bounds[1]) }];
-    node.x = item.bounds[0];
-    node.y = item.bounds[1];
-    if (item.type === "clip") {
-      node.name = "Clip";
-      node.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
-      node.isMask = true;
-      return node;
-    }
     node.fills = item.fill ? [figmaPaint(item.fill, node)] : [];
     if (item.stroke) {
       node.strokes = [figmaPaint(item.stroke, node)];
@@ -221,6 +237,42 @@
       if ((_e = item.dash) == null ? void 0 : _e.length) node.dashPattern = item.dash;
     } else node.strokes = [];
     if (item.blend && item.blend !== "NORMAL") node.blendMode = item.blend;
+  }
+  async function buildPath(item, parent) {
+    if (item.type === "path" && item.box) return buildBox(item, parent);
+    const node = figma.createVector();
+    parent.appendChild(node);
+    node.vectorPaths = [{ windingRule: item.rule, data: shift(item.d, -item.bounds[0], -item.bounds[1]) }];
+    node.x = item.bounds[0];
+    node.y = item.bounds[1];
+    if (item.type === "clip") {
+      node.name = "Clip";
+      node.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
+      node.isMask = true;
+      return node;
+    }
+    paintShape(node, item);
+    return node;
+  }
+  var boxes = /* @__PURE__ */ new WeakSet();
+  function buildBox(item, parent) {
+    const [x0, y0, x1, y1] = item.bounds, node = figma.createRectangle();
+    parent.appendChild(node);
+    node.name = "Rectangle";
+    node.resize(Math.max(0.01, x1 - x0), Math.max(0.01, y1 - y0));
+    node.x = x0;
+    node.y = y0;
+    const [tl, tr, br, bl] = item.box.radii;
+    if (tl === tr && tr === br && br === bl) {
+      if (tl > 0) node.cornerRadius = tl;
+    } else {
+      node.topLeftRadius = tl;
+      node.topRightRadius = tr;
+      node.bottomRightRadius = br;
+      node.bottomLeftRadius = bl;
+    }
+    paintShape(node, item);
+    if (!item.blend || item.blend === "NORMAL") boxes.add(node);
     return node;
   }
   async function buildImage(item, parent, images) {
@@ -330,18 +382,12 @@
   async function buildItems(items, parent, ctx, images) {
     const made = [];
     for (const item of items) {
-      if (item.type === "path") {
-        const node = await buildPath(item, parent, ctx);
-        if (ctx.tokens) await bindNode(node, ctx.tokens, ctx.stats);
-        made.push(node);
-      } else if (item.type === "image") {
+      if (item.type === "path") made.push(await buildPath(item, parent));
+      else if (item.type === "image") {
         const node = await buildImage(item, parent, images);
         if (node) made.push(node);
-      } else if (item.type === "text") {
-        const node = await buildText(item, parent, ctx);
-        if (ctx.tokens) await bindNode(node, ctx.tokens, ctx.stats);
-        made.push(node);
-      } else if (item.type === "softmask") {
+      } else if (item.type === "text") made.push(await buildText(item, parent, ctx));
+      else if (item.type === "softmask") {
         const [art, ...rest] = item.children, shapes = await buildItems(art.children, parent, ctx, images);
         if (!shapes.length) continue;
         const mask = shapes.length === 1 ? shapes[0] : figma.group(shapes, parent);
@@ -358,7 +404,7 @@
         made.push(group);
       } else {
         const layers = [];
-        if (item.type === "clip") layers.push(await buildPath(item, parent, ctx));
+        if (item.type === "clip") layers.push(await buildPath(item, parent));
         layers.push(...await buildItems(item.children, parent, ctx, images));
         if (item.type === "clip" && layers.length < 2) {
           layers[0].remove();
@@ -374,7 +420,183 @@
         made.push(group);
       }
     }
-    return made;
+    return arrange(made, parent, ctx);
+  }
+  var areaOf = (n) => ({ x: n.x, y: n.y, w: n.width, h: n.height });
+  var within = (o, i) => i.x >= o.x - 0.5 && i.y >= o.y - 0.5 && i.x + i.w <= o.x + o.w + 0.5 && i.y + i.h <= o.y + o.h + 0.5;
+  var meets = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  var reach = (o, by) => ({ x: o.x - by, y: o.y - by, w: o.w + 2 * by, h: o.h + 2 * by });
+  var union = (u, r) => ({ x: Math.min(u.x, r.x), y: Math.min(u.y, r.y), w: Math.max(u.x + u.w, r.x + r.w) - Math.min(u.x, r.x), h: Math.max(u.y + u.h, r.y + r.h) - Math.min(u.y, r.y) });
+  var kids = (n) => "children" in n ? n.children : [];
+  var firstText = (n) => n.type === "TEXT" ? n : kids(n).reduce((found, k) => found != null ? found : firstText(k), null);
+  var thin = (n) => (n.type === "VECTOR" || n.type === "RECTANGLE") && Math.min(n.width, n.height) <= 3;
+  var mean = (v) => v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length * 100) / 100 : 0;
+  var hundredth = (v) => Math.max(0, Math.round(v * 100) / 100);
+  function arrange(made, parent, ctx) {
+    let list = made.slice();
+    const candidates = list.filter((n) => boxes.has(n)).sort((a, b) => a.width * a.height - b.width * b.height);
+    for (const box of candidates) {
+      const at = list.indexOf(box), b = areaOf(box);
+      if (at < 0 || b.w * b.h > ctx.area / 2) continue;
+      const inside = [], across = [];
+      let border = null;
+      for (const n of list.slice(at + 1)) {
+        const r = areaOf(n);
+        if (!meets(b, r)) continue;
+        if (!within(b, r)) {
+          if (thin(n) && within(reach(b, 12), r)) inside.push(n);
+          else across.push(r);
+          continue;
+        }
+        if (!border && boxes.has(n) && !box.strokes.length && Array.isArray(n.fills) && !n.fills.length && Math.abs(r.x - b.x) + Math.abs(r.y - b.y) + Math.abs(r.w - b.w) + Math.abs(r.h - b.h) < 1) {
+          border = n;
+          continue;
+        }
+        inside.push(n);
+      }
+      if (across.some((r) => inside.some((n) => meets(r, areaOf(n))))) continue;
+      if (!inside.some((n) => firstText(n)) || inside.some((n) => "rotation" in n && Math.abs(n.rotation) > 0.01 || "isMask" in n && n.isMask)) continue;
+      const plan = layout(inside, b);
+      if (!plan) continue;
+      const content = inside.filter((n) => !plan.dividers.has(n)).map(areaOf).reduce(union);
+      const frame = figma.createFrame();
+      parent.insertChild(parent.children.indexOf(box), frame);
+      frame.name = firstText(inside.find((n) => firstText(n))).characters.split("\n")[0].trim().slice(0, 40) || "Box";
+      frame.fills = [...box.fills];
+      const outline = border != null ? border : box;
+      frame.strokes = [...outline.strokes];
+      if (outline.strokes.length) {
+        frame.strokeWeight = outline.strokeWeight;
+        frame.strokeAlign = "CENTER";
+        if (outline.dashPattern.length) frame.dashPattern = [...outline.dashPattern];
+      }
+      frame.topLeftRadius = box.topLeftRadius;
+      frame.topRightRadius = box.topRightRadius;
+      frame.bottomRightRadius = box.bottomRightRadius;
+      frame.bottomLeftRadius = box.bottomLeftRadius;
+      frame.clipsContent = false;
+      fill(frame, plan.tree, plan, plan.align);
+      const left = hundredth(content.x - b.x), top = hundredth(content.y - b.y), right = hundredth(b.x + b.w - content.x - content.w), bottom = hundredth(b.y + b.h - content.y - content.h);
+      const row = plan.mode === "HORIZONTAL", [lead, trail] = row ? [left, right] : [top, bottom];
+      const even = (a, z) => Math.abs(a - z) <= Math.max(1, 0.1 * (a + z));
+      const primary = even(lead, trail) ? "CENTER" : lead < trail ? "MIN" : "MAX";
+      frame.primaryAxisAlignItems = primary;
+      const slack = (a, z, edge) => edge === "MIN" ? [a, Math.min(a, z)] : edge === "MAX" ? [Math.min(a, z), z] : even(a, z) ? [Math.min(a, z), Math.min(a, z)] : [a, z];
+      const acrossEdge = row ? primary : plan.align, downEdge = row ? plan.align : primary;
+      [frame.paddingLeft, frame.paddingRight] = slack(left, right, acrossEdge);
+      [frame.paddingTop, frame.paddingBottom] = slack(top, bottom, downEdge);
+      frame.primaryAxisSizingMode = "FIXED";
+      frame.counterAxisSizingMode = "FIXED";
+      frame.resize(Math.max(0.01, b.w), Math.max(0.01, b.h));
+      frame.x = b.x;
+      frame.y = b.y;
+      ctx.stats.frames++;
+      list = list.filter((n) => !inside.includes(n) && n !== border);
+      list[list.indexOf(box)] = frame;
+      box.remove();
+      border == null ? void 0 : border.remove();
+    }
+    return list;
+  }
+  function layout(nodes, b) {
+    const areas = new Map(nodes.map((n) => [n, areaOf(n)]));
+    if (nodes.length === 1) return { mode: "HORIZONTAL", align: "CENTER", tree: { run: true, items: nodes, gap: 0 }, dividers: /* @__PURE__ */ new Set(), areas };
+    for (const loose of [false, true]) for (const mode of ["VERTICAL", "HORIZONTAL"]) {
+      const down = mode === "VERTICAL", from = (n) => down ? n.y : n.x, to = (n) => down ? n.y + n.height : n.x + n.width;
+      const dividers = new Set(nodes.filter((n) => thin(n) && (down ? n.height <= 3 && n.width >= b.w / 2 : n.width <= 3 && n.height >= b.h / 2)));
+      const content = nodes.filter((n) => !dividers.has(n));
+      if (!content.length) continue;
+      const sorted = nodes.slice().sort((a, c) => from(a) - from(c)), gaps = [];
+      for (let k = 1; k < sorted.length; k++) gaps.push(from(sorted[k]) - to(sorted[k - 1]));
+      if (gaps.some((g) => g < -1)) continue;
+      const lo = (n) => down ? n.x : n.y, size = (n) => down ? n.width : n.height;
+      const spread = (f) => {
+        const v = content.map(f);
+        return Math.max(...v) - Math.min(...v);
+      };
+      const edges = [["MIN", spread(lo)], ["CENTER", spread((n) => lo(n) + size(n) / 2)], ["MAX", spread((n) => lo(n) + size(n))]];
+      const fits = (down ? edges : [edges[1], edges[0], edges[2]]).filter(([, s]) => s < 2.5).sort((a, c) => a[1] - c[1]);
+      const tree = runs(sorted, gaps.map((g) => Math.max(0, g)));
+      if (fits.length) return { mode, align: fits[0][0], tree, dividers, areas };
+      if (loose && content.length > 1) return { mode, align: "MIN", tree, dividers, areas };
+    }
+    return null;
+  }
+  function runs(items, gaps) {
+    if (items.length < 2 || Math.max(...gaps) - Math.min(...gaps) <= 2) return { run: true, items, gap: mean(gaps) };
+    const wide = Math.max(...gaps) - 2, out = [], outer = [];
+    let run = [items[0]], inner = [];
+    gaps.forEach((g, k) => {
+      if (g >= wide) {
+        out.push(run.length > 1 ? runs(run, inner) : run[0]);
+        outer.push(g);
+        run = [items[k + 1]];
+        inner = [];
+      } else {
+        run.push(items[k + 1]);
+        inner.push(g);
+      }
+    });
+    out.push(run.length > 1 ? runs(run, inner) : run[0]);
+    return { run: true, items: out, gap: mean(outer) };
+  }
+  function fill(frame, tree, plan, align) {
+    frame.layoutMode = plan.mode;
+    frame.primaryAxisSizingMode = "AUTO";
+    frame.counterAxisSizingMode = "AUTO";
+    frame.counterAxisAlignItems = align;
+    frame.itemSpacing = tree.gap;
+    const down = plan.mode === "VERTICAL";
+    const start = (item) => "run" in item ? Math.min(...item.items.map(start)) : plan.dividers.has(item) ? Infinity : down ? plan.areas.get(item).x : plan.areas.get(item).y;
+    const base = Math.min(...tree.items.map(start));
+    for (const item of tree.items) {
+      let into = frame;
+      const offset = align === "MIN" ? start(item) - base : 0;
+      if (offset > 2.5 && offset < Infinity) {
+        into = figma.createFrame();
+        frame.appendChild(into);
+        into.name = "Offset";
+        into.fills = [];
+        into.clipsContent = false;
+        into.layoutMode = plan.mode;
+        into.primaryAxisSizingMode = "AUTO";
+        into.counterAxisSizingMode = "AUTO";
+        if (down) into.paddingLeft = hundredth(offset);
+        else into.paddingTop = hundredth(offset);
+      }
+      if ("run" in item) {
+        const stack = figma.createFrame();
+        into.appendChild(stack);
+        stack.name = "Stack";
+        stack.fills = [];
+        stack.clipsContent = false;
+        fill(stack, item, plan, align);
+      } else {
+        into.appendChild(item);
+        if (plan.dividers.has(item)) item.layoutAlign = "STRETCH";
+      }
+    }
+  }
+  function bindAll(node, ctx) {
+    if ("isMask" in node && node.isMask) return;
+    bindNode(node, ctx.tokens, ctx.stats);
+    for (const child of kids(node)) bindAll(child, ctx);
+  }
+  function sizesOf(page) {
+    const numbers = /* @__PURE__ */ new Set();
+    const walk = (items) => {
+      var _a, _b;
+      for (const item of items) {
+        if (item.type === "path") {
+          if (item.stroke) numbers.add((_a = item.strokeWeight) != null ? _a : 1);
+          (_b = item.box) == null ? void 0 : _b.radii.forEach((r) => {
+            if (r > 0) numbers.add(r);
+          });
+        } else if ("children" in item) walk(item.children);
+      }
+    };
+    walk(page.nodes);
+    return [...numbers];
   }
   async function buildPage(page, name, position, ctx) {
     const frame = figma.createFrame();
@@ -384,7 +606,30 @@
     frame.y = position.y;
     frame.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }];
     frame.clipsContent = true;
-    await buildItems(page.nodes, frame, ctx, page.images);
+    try {
+      return await fillPage(frame, page, ctx);
+    } catch (error) {
+      if (!frame.removed) frame.remove();
+      throw error;
+    }
+  }
+  async function fillPage(frame, page, ctx) {
+    let tokens = null;
+    if (ctx.system) {
+      const picked = await pickModes(ctx.system, sizesOf(page));
+      for (const mode of await modesOf(ctx.system, picked)) {
+        try {
+          frame.setExplicitVariableModeForCollection(mode.collection, mode.modeId);
+          if (!mode.isDefault) ctx.stats.modes.add(mode.name);
+        } catch (e) {
+          picked.set(mode.id, mode.collection.defaultModeId);
+        }
+      }
+      tokens = await tokensIn(ctx.system, picked);
+    }
+    const page_ = __spreadProps(__spreadValues({}, ctx), { tokens, area: page.width * page.height });
+    await buildItems(page.nodes, frame, page_, page.images);
+    if (tokens) for (const child of frame.children) bindAll(child, page_);
     return frame;
   }
   var compact = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -479,22 +724,19 @@
     return names;
   };
   async function onImport(msg) {
-    var _a, _b, _c, _d, _e, _f, _g, _h;
+    var _a, _b, _c, _d, _e, _f, _g;
     if (msg.type === "import-fonts") {
       const index = await loadFonts();
       const list = ((_a = msg.names) != null ? _a : []).filter((n) => typeof n === "string").slice(0, 500).map((name) => ({ name, found: matchFont(name, index) }));
       post({ type: "import-fonts", fonts: list, families: [...index.families.keys()].sort((a, b) => a.localeCompare(b)) });
     } else if (msg.type === "design-systems") {
       post({ type: "design-systems", systems: await designSystems() });
-    } else if (msg.type === "design-system-modes" && Array.isArray(msg.ids)) {
-      const ids = strings(msg.ids);
-      post({ type: "design-system-modes", ids, modes: await designSystemModes(ids) });
     } else if (msg.type === "import-start" && typeof msg.requestId === "number") {
       const options = (_b = msg.options) != null ? _b : {};
-      const tokens = await loadTokens(strings(options.designSystems), (_c = options.variableMode) != null ? _c : "");
+      const system = await loadSystem(strings(options.designSystems));
       const top = figma.currentPage.children, view = figma.viewport.bounds;
       const next = top.length ? { x: Math.max(...top.map((n) => n.x + n.width)) + 200, y: Math.min(...top.map((n) => n.y)) } : { x: Math.round(view.x + 100), y: Math.round(view.y + 100) };
-      importJob = { requestId: msg.requestId, options, tokens, stats: emptyStats(), frames: [], next, replaced: /* @__PURE__ */ new Map(), warnings: {} };
+      importJob = { requestId: msg.requestId, options, system, stats: emptyStats(), frames: [], next, replaced: /* @__PURE__ */ new Map(), warnings: {} };
       post({ type: "import-ready", requestId: msg.requestId });
     } else if (msg.type === "import-page" && importJob && msg.requestId === importJob.requestId && msg.page) {
       const job = importJob, index = await loadFonts(), page = msg.page, map = /* @__PURE__ */ new Map();
@@ -504,14 +746,14 @@
           map.set(name, found);
           continue;
         }
-        const family = (_e = (_d = job.options.replacements) == null ? void 0 : _d[name]) != null ? _e : "Inter";
+        const family = (_d = (_c = job.options.replacements) == null ? void 0 : _c[name]) != null ? _d : "Inter";
         map.set(name, replacementFont(name, index.families.has(family) ? family : "Inter", index));
         job.replaced.set(name, index.families.has(family) ? family : "Inter");
       }
       try {
-        const frame = await buildPage(page, `Page ${(_f = msg.n) != null ? _f : job.frames.length + 1}`, job.next, { fonts: map, tokens: job.tokens, stats: job.stats });
+        const frame = await buildPage(page, `Page ${(_e = msg.n) != null ? _e : job.frames.length + 1}`, job.next, { fonts: map, system: job.system, stats: job.stats });
         job.frames.push(frame);
-        for (const [k, v] of Object.entries((_g = page.warnings) != null ? _g : {})) job.warnings[k] = ((_h = job.warnings[k]) != null ? _h : 0) + v;
+        for (const [k, v] of Object.entries((_f = page.warnings) != null ? _f : {})) job.warnings[k] = ((_g = job.warnings[k]) != null ? _g : 0) + v;
         if (job.options.arrange === "column") job.next = { x: job.next.x, y: frame.y + frame.height + 100 };
         else job.next = { x: frame.x + frame.width + 100, y: job.next.y };
         post({ type: "import-page-done", requestId: job.requestId, index: msg.index });
@@ -522,25 +764,21 @@
       const job = importJob;
       importJob = null;
       if (job.frames.length) selectFromImport(job.frames);
+      const stats = job.stats, system = job.system;
       post({
         type: "import-done",
         requestId: job.requestId,
         pages: job.frames.length,
-        system: job.tokens ? { name: job.tokens.name, mode: job.tokens.mode } : null,
-        colors: job.stats.colors.size,
-        sizes: job.stats.sizes.size,
-        strokes: job.stats.strokes.size,
-        unmatched: job.stats.unmatched.size,
-        unmatchedNodes: job.stats.unmatchedNodes.slice(0, 5e3),
+        frames: stats.frames,
+        system: system ? { name: system.name, modes: [...stats.modes] } : null,
+        numbers: stats.numbers,
+        kept: stats.kept,
         replaced: [...job.replaced].map(([from, to]) => ({ from, to })),
         warnings: job.warnings
       });
-    } else if (msg.type === "select-nodes" && Array.isArray(msg.ids)) {
-      const nodes = (await Promise.all(msg.ids.slice(0, 5e3).map((id) => figma.getNodeByIdAsync(id)))).filter((n) => !!n && "visible" in n);
-      if (nodes.length) selectFromImport(nodes);
     }
   }
-  var IMPORT_MESSAGES = /* @__PURE__ */ new Set(["import-fonts", "design-systems", "design-system-modes", "import-start", "import-page", "import-finish", "select-nodes"]);
+  var IMPORT_MESSAGES = /* @__PURE__ */ new Set(["import-fonts", "design-systems", "import-start", "import-page", "import-finish"]);
   async function onMessage(msg) {
     var _a;
     if (closed || !msg || typeof msg !== "object") return;
@@ -569,7 +807,6 @@
     } else if (msg.type === "preferences" && msg.preferences && typeof msg.preferences === "object") {
       const p = msg.preferences;
       if (["smallest", "balanced", "print", "lossless"].includes(p.preset || "") && typeof p.filename === "string") {
-        const text = (v, max = 200) => typeof v === "string" ? v.slice(0, max) : void 0;
         const replacements = {};
         if (p.replacements && typeof p.replacements === "object") {
           for (const [k, v] of Object.entries(p.replacements).slice(0, 200)) if (typeof v === "string") replacements[k.slice(0, 200)] = v.slice(0, 200);
@@ -581,7 +818,6 @@
           importAs: p.importAs === "images" ? "images" : "layers",
           arrange: p.arrange === "column" ? "column" : "row",
           designSystems: Array.isArray(p.designSystems) ? strings(p.designSystems) : void 0,
-          variableMode: text(p.variableMode),
           replacements
         };
         if (figma.pluginId) {

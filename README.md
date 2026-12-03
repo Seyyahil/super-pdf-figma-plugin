@@ -3,7 +3,7 @@
 Figma plugin with two tools:
 
 - **Compress PDF** exports selected frames, components, and instances to a smaller PDF while preserving vector text and artwork.
-- **Import PDF** brings PDF pages into Figma as editable layers, with text, vectors, images, and masks, and can match colors and sizes to your design system's variables.
+- **Import PDF** brings PDF pages into Figma as editable layers, with text, vectors, images, and masks, and can bind spacing, corners, and border widths to your design system's tokens.
 
 Everything runs on your computer. The plugin has no network access, and files are never uploaded.
 
@@ -36,7 +36,14 @@ Run **Super PDF** and choose **Import PDF**. Drop a PDF or choose one, pick the 
 - **Editable layers:** text, shapes, gradients, and images become Figma layers. Each block of text becomes one text layer, with its line spacing, alignment, paragraph spacing, and superscripts such as m² kept. Illustrator PDFs are the main target.
 - **Fonts:** text uses your fonts in Figma. For a missing font, pick a replacement; weight and italic carry over, and the summary lists every replacement.
 - **Masks:** clipping that only crops artwork is applied directly, so layers stay easy to select. Real cut-outs and opacity masks become Figma masks.
-- **Design systems:** check **This file** and any libraries added to the file. Colors bind to a variable only when the difference can't be seen, and text sizes and stroke widths only when they match exactly. When two systems match, the one higher in the list wins. Pick a variable mode to match against, and select the layers whose colors had no match. Text styles come from this file. Reading library variables uses Figma's team library permission.
+- **Auto layout:** a rectangle that holds only text and small icons, in one row or one column, becomes an auto-layout frame with the PDF's padding, gap, and alignment. Each corner can be square or rounded, as on a bar rounded at one end. The frame keeps the PDF box's exact width and height. A box inside a box becomes a frame inside a frame. A line that crosses a box stays on top of the frame, unless it runs through the box's text. This happens with or without a design system.
+- **Design systems:** check **This file** and any libraries added to the file, or **None**. The plugin does the rest.
+  - **Padding and gaps** take spacing variables, **corner radius** takes radius variables, and **border widths** take border-width variables, whichever is closest. A component's or a state's values, such as a button's padding, are never used. These values keep their own sizes only when the system has no such variables.
+  - **Colors** of fills, borders, and text stay as in the PDF. They aren't bound to variables.
+  - **Text** keeps the PDF's font and size too. It isn't bound to text styles or variables.
+  - **Modes:** for each variable collection with modes, such as Light and Dark, the plugin picks the mode in which most of the page's corner radii and border widths are found exactly, or the default mode on a tie. It sets that mode on the imported page, so the page shows the values it was matched against.
+  - When two systems match exactly, the one higher in the list wins.
+  - Reading library variables uses Figma's team library permission.
 - **Images:** import as **Images** to place each page as one picture that looks exactly like the PDF.
 - **Not converted:** repeating patterns and mesh gradients are filled with grey, and text drawn with custom glyph shapes (Type 3 fonts) is left out. The summary says when this happens.
 - **Your file stays the same:** the PDF is read on your computer and never changed.
