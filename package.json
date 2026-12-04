@@ -1,9 +1,9 @@
 {
-  "name": "super-pdf",
+  "name": "dh-forge",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Super PDF: compress Figma PDF exports and import PDFs as editable layers, locally",
+  "description": "DH Forge: compress Figma PDF exports and import PDFs as editable layers, locally",
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",
@@ -12,9 +12,15 @@
     "check:distribution": "node scripts/check-distribution.mjs"
   },
   "dependencies": {
+    "@okathira/ghostpdl-wasm": "1.1.0",
+    "@pdf-lib/standard-fonts": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
+    "ag-psd": "34.2.3",
+    "fzstd": "0.1.1",
     "pako": "2.1.0",
     "pdf-lib": "1.17.1",
-    "pdfjs-dist": "6.5.438"
+    "pdfjs-dist": "6.5.438",
+    "tesseract.js-core": "7.0.0"
   },
   "devDependencies": {
     "@figma/plugin-typings": "1.126.0",

@@ -7,7 +7,7 @@ let frames = [], output = null, busy = false, job = 0, received = 0, receiving =
 let settingsTouched = false, localExport = null, mode = 'compress', commandMode = null, importBusy = false;
 const importUI = createImportUI({ post, setBusy: value => { importBusy = value; tabs(); }, savePrefs: () => savePrefs() });
 function savePrefs() {
-  post({ type: 'preferences', preferences: { preset: $('preset').value, filename: $('filename').value, mode, ...importUI.prefs } });
+  post({ type: 'preferences', preferences: { preset: 'balanced', dpi: Number($('dpi').value), quality: Number($('quality').value), filename: $('filename').value, mode, ...importUI.prefs } });
 }
 // Switching keeps everything: both views stay in the page, only one is shown.
 function setMode(next, remember = true) {
@@ -94,9 +94,8 @@ function failExport(error, current) {
 function status(text, error = false) { $('status').textContent = text; $('status').classList.toggle('error', error); }
 function controls() {
   $('run').disabled = busy || !frames.length || frames.length > LIMITS.pages;
-  for (const id of ['preset','filename','dpi','quality']) $(id).disabled = busy;
+  for (const id of ['filename','dpi','quality']) $(id).disabled = busy;
   $('cancel').hidden = !busy; $('progress').hidden = !busy; $('run').hidden = busy;
-  const lossless = $('preset').value === 'lossless'; $('dpi').disabled = busy || lossless; $('quality').disabled = busy || lossless;
   document.querySelectorAll('.frame button').forEach(el => { el.disabled = busy || el.dataset.boundary === 'true'; });
   document.querySelectorAll('.frame').forEach(el => { el.draggable = !busy; });
   tabs();
@@ -129,16 +128,18 @@ function moveFrame(from,to) {
   if (from===to || from<0 || to<0 || to>=frames.length) return;
   const [item]=frames.splice(from,1); frames.splice(to,0,item); clearResult(); drawFrames();
 }
-function preset() {
-  const p = PRESETS[$('preset').value]; $('dpi').value = p.dpi || 144; $('quality').value = Math.round(p.quality * 100);
-  const descriptions = { balanced:'144 DPI images · 82% quality. A starting point for screen viewing.', smallest:'96 DPI images · 65% quality. Smaller files with more image compression.', print:'300 DPI images · 94% quality. Retains more image detail for printing.', lossless:'Recompresses streams and reuses resources without resizing or lossy image encoding.' };
-  $('preset-help').textContent = descriptions[$('preset').value]; clearResult(); controls();
+// Saved image settings, or an older version's choice of compression, which
+// stood for these settings.
+function imageSettings(p) {
+  const old = Object.hasOwn(PRESETS, p.preset) && PRESETS[p.preset].lossy ? PRESETS[p.preset] : null;
+  const dpi = Number.isFinite(p.dpi) && p.dpi >= 72 && p.dpi <= 600 ? p.dpi : old?.dpi, quality = Number.isFinite(p.quality) && p.quality >= 40 && p.quality <= 100 ? p.quality : old && Math.round(old.quality * 100);
+  if (dpi) $('dpi').value = dpi;
+  if (quality) $('quality').value = quality;
 }
 function options() {
-  const p = $('preset').value;
-  if (p !== 'lossless' && (!Number.isFinite(Number($('dpi').value)) || Number($('dpi').value) < 72 || Number($('dpi').value) > 600)) throw new Error('Image resolution must be 72–600 DPI.');
-  if (p !== 'lossless' && (!Number.isFinite(Number($('quality').value)) || Number($('quality').value) < 40 || Number($('quality').value) > 100)) throw new Error('Image quality must be 40–100%.');
-  return { preset: p, ...(p !== 'lossless' ? { dpi:Number($('dpi').value), quality:Number($('quality').value)/100 } : {}) };
+  if (!Number.isFinite(Number($('dpi').value)) || Number($('dpi').value) < 72 || Number($('dpi').value) > 600) throw new Error('Image resolution must be 72–600 DPI.');
+  if (!Number.isFinite(Number($('quality').value)) || Number($('quality').value) < 40 || Number($('quality').value) > 100) throw new Error('Image quality must be 40–100%.');
+  return { preset: 'balanced', dpi:Number($('dpi').value), quality:Number($('quality').value)/100 };
 }
 function showResult(result) {
   output = result;
@@ -187,7 +188,7 @@ window.addEventListener('message', async e => {
   } else if (msg.type === 'selection-error') {
     if (!busy) status(msg.message,true);
   } else if (msg.type === 'preferences' && msg.preferences && !busy && !settingsTouched) {
-    const p = msg.preferences; if (Object.hasOwn(PRESETS, p.preset)) { $('preset').value = p.preset; preset(); } if (typeof p.filename === 'string') $('filename').value = p.filename;
+    const p = msg.preferences; imageSettings(p); if (typeof p.filename === 'string') $('filename').value = p.filename;
     importUI.applyPrefs(p);
     if (!commandMode && (p.mode === 'import' || p.mode === 'compress')) setMode(p.mode, false);
   } else if (msg.requestId === job && busy) {
@@ -221,9 +222,8 @@ window.addEventListener('message', async e => {
 });
 $('tab-compress').onclick = () => { if (!busy && !importBusy) setMode('compress'); };
 $('tab-import').onclick = () => { if (!busy && !importBusy) setMode('import'); };
-$('preset').onchange = () => { settingsTouched = true; preset(); };
 $('filename').oninput = () => { settingsTouched = true; };
-for (const id of ['dpi','quality']) $(id).onchange = () => { settingsTouched = true; clearResult(); $('preset-help').textContent = `Custom image settings · ${$('dpi').value} DPI · ${$('quality').value}% quality.`; };
+for (const id of ['dpi','quality']) $(id).onchange = () => { settingsTouched = true; clearResult(); };
 $('run').onclick = run;
 $('cancel').onclick = () => { const requestId = job++; post({type:'cancel',requestId}); stopWorker(); receiving=false; busy=false; status('Cancelled. Your source is unchanged.'); controls(); };
 $('download').onclick = download;
@@ -255,4 +255,4 @@ resizeHandle.onkeydown = e => {
   e.preventDefault(); const step = e.shiftKey ? 40 : 10;
   resizeWindow(innerWidth+direction[0]*step,innerHeight+direction[1]*step);
 };
-preset(); post({type:'ready'});
+controls(); post({type:'ready'});

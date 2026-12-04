@@ -51,7 +51,7 @@ function selectFromImport(nodes: SceneNode[]) {
 }
 type ImportOptions = { arrange?: string; designSystems?: string[]; replacements?: Record<string, string> };
 const strings = (v: unknown, count = 50) => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, count).map(x => x.slice(0, 200)) : [];
-type Message = { type: string; ids?: string[]; requestId?: number; index?: number; preferences?: unknown; width?: number; height?: number; names?: string[]; id?: string; options?: ImportOptions; page?: ScenePage; n?: number };
+type Message = { type: string; ids?: string[]; requestId?: number; index?: number; preferences?: unknown; width?: number; height?: number; names?: string[]; id?: string; options?: ImportOptions; page?: ScenePage; n?: number; name?: string };
 
 // Import: pages arrive one at a time and become frames beside the page's
 // existing content, so nothing already on the canvas moves or is covered.
@@ -84,7 +84,8 @@ async function onImport(msg: Message) {
     for (const name of fontNamesIn(page.nodes)) {
       const found = matchFont(name, index);
       if (found) { map.set(name, found); continue; }
-      const family = job.options.replacements?.[name] ?? 'Inter';
+      // A replacement picked for a family, as for a picture's text, covers each of its styles.
+      const family = job.options.replacements?.[name] ?? job.options.replacements?.[name.split(/[-,]/)[0]] ?? 'Inter';
       map.set(name, replacementFont(name, index.families.has(family) ? family : 'Inter', index));
       job.replaced.set(name, index.families.has(family) ? family : 'Inter');
     }
@@ -94,14 +95,17 @@ async function onImport(msg: Message) {
         post({ type: 'import-page-progress', requestId: job.requestId, index: msg.index, phase, done, total });
         await new Promise(resolve => setTimeout(resolve, 0));
       };
-      const frame = await buildPage(page, `Page ${msg.n ?? job.frames.length + 1}`, job.next, { fonts: map, system: job.system, stats: job.stats, progress });
+      // The frame takes the name the plugin window gives it: a page or artboard
+      // number, or a Photoshop file's or artboard's own name.
+      const name = typeof msg.name === 'string' && msg.name.trim() ? msg.name.trim().slice(0, 200) : `Page ${msg.n ?? job.frames.length + 1}`;
+      const frame = await buildPage(page, name, job.next, { fonts: map, system: job.system, stats: job.stats, progress });
       job.frames.push(frame);
       for (const [k, v] of Object.entries(page.warnings ?? {})) job.warnings[k] = (job.warnings[k] ?? 0) + v;
       if (job.options.arrange === 'column') job.next = { x: job.next.x, y: frame.y + frame.height + 100 };
       else job.next = { x: frame.x + frame.width + 100, y: job.next.y };
       post({ type: 'import-page-done', requestId: job.requestId, index: msg.index });
     } catch (error) {
-      post({ type: 'import-error', requestId: job.requestId, message: `Page ${msg.n} could not be imported: ${error instanceof Error ? error.message : String(error)}` });
+      post({ type: 'import-error', requestId: job.requestId, message: `${typeof msg.name === 'string' && msg.name ? msg.name : `Page ${msg.n}`} could not be imported: ${error instanceof Error ? error.message : String(error)}` });
     }
   } else if (msg.type === 'import-finish' && importJob && msg.requestId === importJob.requestId) {
     const job = importJob; importJob = null;
@@ -109,7 +113,7 @@ async function onImport(msg: Message) {
     const stats = job.stats, system = job.system;
     post({ type: 'import-done', requestId: job.requestId, pages: job.frames.length, frames: stats.frames,
       system: system ? { name: system.name, modes: [...stats.modes] } : null,
-      numbers: stats.numbers, kept: stats.kept,
+      numbers: stats.numbers, kept: stats.kept, larger: stats.larger,
       replaced: [...job.replaced].map(([from, to]) => ({ from, to })), warnings: job.warnings });
   }
 }
@@ -135,11 +139,12 @@ async function onMessage(msg: Message) {
     post({ type: 'command', mode: figma.command === 'import' ? 'import' : figma.command === 'compress' ? 'compress' : null });
     await sendSelection();
   } else if (msg.type === 'preferences' && msg.preferences && typeof msg.preferences === 'object') {
-    const p = msg.preferences as { preset?: string; filename?: string; mode?: string; importAs?: string; arrange?: string; designSystems?: unknown; replacements?: unknown };
-    if (['smallest','balanced','print','lossless'].includes(p.preset || '') && typeof p.filename === 'string') {
+    const p = msg.preferences as { preset?: string; dpi?: unknown; quality?: unknown; filename?: string; mode?: string; importAs?: string; arrange?: string; designSystems?: unknown; replacements?: unknown };
+    if (typeof p.filename === 'string') {
+      const within = (v: unknown, lo: number, hi: number) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : undefined;
       const replacements: Record<string, string> = {};
       if (p.replacements && typeof p.replacements === 'object') for (const [k, v] of Object.entries(p.replacements).slice(0, 200)) if (typeof v === 'string') replacements[k.slice(0, 200)] = v.slice(0, 200);
-      sessionPreferences = { preset: p.preset, filename: p.filename.slice(0,100), mode: p.mode === 'import' ? 'import' : 'compress', importAs: p.importAs === 'images' ? 'images' : 'layers',
+      sessionPreferences = { preset: ['smallest','balanced','print','lossless'].includes(p.preset || '') ? p.preset : 'balanced', dpi: within(p.dpi, 72, 600), quality: within(p.quality, 40, 100), filename: p.filename.slice(0,100), mode: p.mode === 'import' ? 'import' : 'compress', importAs: p.importAs === 'images' ? 'images' : 'layers',
         arrange: p.arrange === 'column' ? 'column' : 'row', designSystems: Array.isArray(p.designSystems) ? strings(p.designSystems) : undefined, replacements };
       if (figma.pluginId) {
         try { await figma.clientStorage.setAsync('crisp-pdf-v1', sessionPreferences); }

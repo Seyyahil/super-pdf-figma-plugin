@@ -15,9 +15,11 @@ type Ranked = { variable: Variable; rank: number };
 export type System = { name: string; libraries: string[]; variables: Ranked[]; collections: Map<string, VariableCollection | null>; cache: Map<string, Tokens> };
 type Kind = 'spacing' | 'radius' | 'border';
 // numbers: bound; kept: kept because the systems have no variable for that
-// use; modes: modes other than a collection's default that pages were set to.
-export type BindStats = { numbers: number; kept: Record<Kind, number>; frames: number; modes: Set<string> };
-export const emptyStats = (): BindStats => ({ numbers: 0, kept: { spacing: 0, radius: 0, border: 0 }, frames: 0, modes: new Set() });
+// use; larger: paddings and gaps kept because they are well past the largest
+// spacing variable; modes: modes other than a collection's default that pages
+// were set to.
+export type BindStats = { numbers: number; kept: Record<Kind, number>; larger: number; frames: number; modes: Set<string> };
+export const emptyStats = (): BindStats => ({ numbers: 0, kept: { spacing: 0, radius: 0, border: 0 }, larger: 0, frames: 0, modes: new Set() });
 
 const LIBRARY = 'library:';
 // This file first, then the libraries added to it: the order matches are
@@ -158,8 +160,11 @@ function meantFor(token: NumberToken, scope: NumberScope): 0 | 1 | 2 {
 }
 // The variable for a number: an exact one, earliest system first, else the
 // closest. A zero (no padding, square corners) only takes a zero. 'none' when
-// no variable is meant for this use.
-function numberFor(tokens: Tokens, value: number, scope: NumberScope, pill = 0): Variable | 'none' | null {
+// no variable is meant for this use; 'larger' for a padding or gap more than a
+// quarter past the largest spacing variable, as a page margin often is: the
+// layout keeps its own value rather than shrink to the scale's end.
+const BEYOND = 1.25;
+function numberFor(tokens: Tokens, value: number, scope: NumberScope, pill = 0): Variable | 'none' | 'larger' | null {
   const meant = tokens.numbers.filter(t => meantFor(t, scope) === 1), list = meant.length ? meant : tokens.numbers.filter(t => meantFor(t, scope) === 2);
   if (!list.length) return 'none';
   const exact = list.find(t => Math.abs(t.value - value) < 0.01);
@@ -167,11 +172,13 @@ function numberFor(tokens: Tokens, value: number, scope: NumberScope, pill = 0):
   if (Math.abs(value) < 0.01) return null;
   // A pill stays round with any radius of at least half its height.
   if (pill) { const round = list.filter(t => t.value >= pill - 0.5).sort((a, b) => a.value - b.value)[0]; if (round) return round.variable; }
+  if (scope === 'GAP' && value > BEYOND * Math.max(...list.map(t => t.value))) return 'larger';
   return list.reduce((a, b) => Math.abs(b.value - value) < Math.abs(a.value - value) ? b : a).variable;
 }
 function bindNumber(node: SceneNode, fields: VariableBindableNodeField[], value: number, scope: NumberScope, kind: Kind, tokens: Tokens, stats: BindStats, pill = 0) {
   const found = numberFor(tokens, value, scope, pill);
   if (found === 'none') { if (Math.abs(value) > 0.01) stats.kept[kind]++; return; }
+  if (found === 'larger') { stats.larger++; return; }
   if (!found) return;
   for (const field of fields) node.setBoundVariable(field, found);
   stats.numbers++;
@@ -193,6 +200,8 @@ export function bindNode(node: SceneNode, tokens: Tokens, stats: BindStats): voi
     for (const [value, fields] of sizes) bindNumber(node, fields, value, 'CORNER_RADIUS', 'radius', tokens, stats, value >= half - 0.5 ? half : 0);
   }
   if (node.type === 'FRAME' && node.layoutMode !== 'NONE') {
-    for (const field of ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'itemSpacing'] as const) if (node[field] > 0.01) bindNumber(node, [field], node[field], 'GAP', 'spacing', tokens, stats);
+    // Members spread to both ends have no gap of their own to bind.
+    const fields = node.primaryAxisAlignItems === 'SPACE_BETWEEN' ? ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'] as const : ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'itemSpacing'] as const;
+    for (const field of fields) if (node[field] > 0.01) bindNumber(node, [field], node[field], 'GAP', 'spacing', tokens, stats);
   }
 }

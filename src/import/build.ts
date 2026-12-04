@@ -2,23 +2,35 @@
 import { bindNode, modesOf, pickModes, tokensIn, type BindStats, type System, type Tokens } from './tokens';
 
 type Point = [number, number];
-type Stop = [number, string];
+type Stop = [number, string] | [number, string, number];
 export type ScenePaint =
   | { type: 'SOLID'; color: string; opacity: number }
   | { type: 'LINEAR'; from: Point; to: Point; stops: Stop[]; opacity: number }
   | { type: 'RADIAL'; center: Point; rx: Point; ry: Point; stops: Stop[]; opacity: number };
 type Bounds = [number, number, number, number];
-type PathItem = { type: 'path'; d: string; bounds: Bounds; rule: 'NONZERO' | 'EVENODD'; fill: ScenePaint | null; stroke: ScenePaint | null; blend: BlendMode; strokeWeight?: number; cap?: StrokeCap; join?: StrokeJoin; miter?: number; dash?: number[]; box?: { radii: [number, number, number, number] } };
-type ImageItem = { type: 'image'; id: string; matrix: number[]; opacity: number; blend?: BlendMode; crop?: number[] };
-type Segment = { text: string; font: string; size: number; fill: ScenePaint | null; stroke: ScenePaint | null; letterSpacing: number };
-type TextItem = { type: 'text'; segments: Segment[]; align: 'LEFT' | 'RIGHT' | 'CENTER'; angle: number; origin: Point; left: number; right: number; lineHeight: number | null; spacing?: number[]; widths?: number[]; size: number; ascent: number; descent: number };
-type ClipItem = { type: 'clip'; d: string; bounds: Bounds; rule: 'NONZERO' | 'EVENODD'; children: Item[] };
-type GroupItem = { type: 'group'; opacity: number; blend: BlendMode; children: Item[]; mask?: boolean };
+// What a layer from a layered file (a Photoshop file) keeps of its own: its
+// name, whether it shows, its opacity and blend mode, its shadows, and an
+// outline drawn around it.
+type SceneEffect = { type: 'DROP_SHADOW' | 'INNER_SHADOW'; color: string; opacity: number; offset: Point; radius: number; spread: number };
+type Outline = { paint: ScenePaint; weight: number; align: 'INSIDE' | 'CENTER' | 'OUTSIDE' };
+type Layer = { name?: string; hidden?: boolean; layerOpacity?: number; layerBlend?: BlendMode; effects?: SceneEffect[]; outline?: Outline };
+// A shape made of parts, each added to, cut from, crossed with or excluded
+// from the parts before it.
+type Part = { d: string; rule: 'NONZERO' | 'EVENODD'; op: 'UNION' | 'SUBTRACT' | 'INTERSECT' | 'EXCLUDE'; bounds?: Bounds };
+type PathItem = Layer & { type: 'path'; d: string; bounds: Bounds; rule: 'NONZERO' | 'EVENODD'; fill: ScenePaint | null; stroke: ScenePaint | null; blend: BlendMode; strokeWeight?: number; align?: 'INSIDE' | 'CENTER' | 'OUTSIDE'; cap?: StrokeCap; join?: StrokeJoin; miter?: number; dash?: number[]; box?: { radii: [number, number, number, number] }; parts?: Part[] };
+type ImageItem = Layer & { type: 'image'; id: string; matrix: number[]; opacity: number; blend?: BlendMode; crop?: number[] };
+type Segment = { text: string; font: string; size: number; fill: ScenePaint | null; stroke: ScenePaint | null; letterSpacing: number; underline?: boolean; strike?: boolean; caps?: boolean };
+// Text set in a box wraps at the box's width. `ink` is where the text's
+// glyphs were drawn, which Figma's text is moved onto.
+type TextItem = Layer & { type: 'text'; segments: Segment[]; align: 'LEFT' | 'RIGHT' | 'CENTER' | 'JUSTIFIED'; angle: number; origin: Point; left: number; right: number; lineHeight: number | null; spacing?: number[]; widths?: number[]; size: number; ascent: number; descent: number; wrap?: number; ink?: Bounds };
+type ClipItem = Layer & { type: 'clip'; d: string; bounds: Bounds; rule: 'NONZERO' | 'EVENODD'; children: Item[] };
+type GroupItem = Layer & { type: 'group'; opacity: number; blend: BlendMode; children: Item[]; mask?: boolean };
 // A soft mask: its own artwork first, then what it masks. A luminosity mask
 // shows what's under its light parts; an alpha mask, what's under its paint.
-type SoftMaskItem = { type: 'softmask'; luminance: boolean; children: [GroupItem, ...Item[]] };
+type SoftMaskItem = Layer & { type: 'softmask'; luminance: boolean; children: [GroupItem, ...Item[]] };
 type Item = PathItem | ImageItem | TextItem | ClipItem | GroupItem | SoftMaskItem;
-export type ScenePage = { width: number; height: number; nodes: Item[]; images: Record<string, Uint8Array>; warnings: Record<string, number> };
+// A page has a white background unless it says otherwise; null is none.
+export type ScenePage = { width: number; height: number; nodes: Item[]; images: Record<string, Uint8Array>; warnings: Record<string, number>; background?: string | null };
 // What a page is doing, and how far it has got: matching tokens, building
 // layers, making auto-layout frames, binding tokens.
 export type Phase = 'tokens' | 'layers' | 'layout' | 'binding';
@@ -61,7 +73,7 @@ function invert(m: Transform): Transform {
 export function figmaPaint(paint: ScenePaint, box: { x: number; y: number; width: number; height: number }): Paint {
   if (paint.type === 'SOLID') return { type: 'SOLID', color: rgb(paint.color), opacity: clamp01(paint.opacity) };
   const w = box.width || 1, h = box.height || 1, norm = (p: Point): Point => [(p[0] - box.x) / w, (p[1] - box.y) / h];
-  const stops = paint.stops.map(([position, color]) => ({ position: clamp01(position), color: { ...rgb(color), a: 1 } }));
+  const stops = paint.stops.map(([position, color, alpha]) => ({ position: clamp01(position), color: { ...rgb(color), a: clamp01(alpha ?? 1) } }));
   let m: Transform;
   if (paint.type === 'LINEAR') {
     const s = norm(paint.from), e = norm(paint.to), a: Point = [e[0] - s[0], e[1] - s[1]], b: Point = [-a[1], a[0]];
@@ -81,20 +93,23 @@ function shift(d: string, dx: number, dy: number): string {
   }).join(' ');
 }
 
-function paintShape(node: VectorNode | RectangleNode, item: PathItem) {
+type Shape = VectorNode | RectangleNode | BooleanOperationNode;
+function paintShape(node: Shape, item: PathItem) {
   node.fills = item.fill ? [figmaPaint(item.fill, node)] : [];
   if (item.stroke) {
     node.strokes = [figmaPaint(item.stroke, node)];
     node.strokeWeight = item.strokeWeight ?? 1;
-    node.strokeAlign = 'CENTER';
+    node.strokeAlign = item.align ?? 'CENTER';
     node.strokeCap = item.cap ?? 'NONE';
     node.strokeJoin = item.join ?? 'MITER';
-    node.strokeMiterLimit = Math.max(1, Math.min(item.miter ?? 10, 100));
+    // Figma refuses a miter limit above 16; Photoshop saves 100.
+    node.strokeMiterLimit = Math.max(1, Math.min(item.miter ?? 10, 16));
     if (item.dash?.length) node.dashPattern = item.dash;
   } else node.strokes = [];
   if (item.blend && item.blend !== 'NORMAL') node.blendMode = item.blend;
 }
-async function buildPath(item: PathItem | ClipItem, parent: BaseNode & ChildrenMixin): Promise<VectorNode | RectangleNode> {
+async function buildPath(item: PathItem | ClipItem, parent: BaseNode & ChildrenMixin): Promise<Shape> {
+  if (item.type === 'path' && item.parts && item.parts.length > 1) return buildParts(item, parent);
   if (item.type === 'path' && item.box) return buildBox(item, parent);
   const node = figma.createVector();
   parent.appendChild(node);
@@ -104,9 +119,37 @@ async function buildPath(item: PathItem | ClipItem, parent: BaseNode & ChildrenM
   paintShape(node, item);
   return node;
 }
+// A shape made of parts is a boolean group in Figma, so each part stays
+// editable: each part joins the parts before it as the shape says.
+function buildParts(item: PathItem, parent: BaseNode & ChildrenMixin): Shape {
+  const vector = (part: Part) => {
+    const node = figma.createVector();
+    parent.appendChild(node);
+    // Figma puts a vector's path at the node's top-left: each part goes
+    // where its own path starts, not where the whole shape does.
+    const [x, y] = part.bounds ?? item.bounds;
+    node.vectorPaths = [{ windingRule: part.rule, data: shift(part.d, -x, -y) }];
+    node.x = x; node.y = y;
+    // Figma combines a part with no fill by its stroke's outline: each part
+    // needs a fill and no stroke. The combined shape gets the paint.
+    node.fills = [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 } }]; node.strokes = [];
+    return node;
+  };
+  const [first, ...rest] = item.parts!;
+  let shape: Shape = vector(first);
+  for (const part of rest) {
+    const next = vector(part), pair: SceneNode[] = [shape, next];
+    shape = part.op === 'SUBTRACT' ? figma.subtract(pair, parent) : part.op === 'INTERSECT' ? figma.intersect(pair, parent) : part.op === 'EXCLUDE' ? figma.exclude(pair, parent) : figma.union(pair, parent);
+  }
+  shape.name = 'Shape';
+  paintShape(shape, item);
+  return shape;
+}
 // A rectangle, rounded or not, is drawn as one, so its corner radius is a real
 // radius that a variable can hold. Boxes can become frames around their text.
 const boxes = new WeakSet<SceneNode>();
+// Layers the file itself named, as Photoshop's are.
+const named = new WeakSet<SceneNode>();
 function buildBox(item: PathItem, parent: BaseNode & ChildrenMixin): RectangleNode {
   const [x0, y0, x1, y1] = item.bounds, node = figma.createRectangle();
   parent.appendChild(node);
@@ -167,6 +210,8 @@ async function buildText(item: TextItem, parent: BaseNode & ChildrenMixin, ctx: 
       node.setRangeFontSize(start, end, Math.max(1, segment.size));
       node.setRangeFills(start, end, segment.fill ? [figmaPaint(segment.fill, node)] : []);
       if (segment.letterSpacing) node.setRangeLetterSpacing(start, end, { unit: 'PIXELS', value: segment.letterSpacing });
+      if (segment.underline || segment.strike) node.setRangeTextDecoration(start, end, segment.underline ? 'UNDERLINE' : 'STRIKETHROUGH');
+      if (segment.caps) node.setRangeTextCase(start, end, 'UPPER');
     }
     start = end;
   });
@@ -174,8 +219,9 @@ async function buildText(item: TextItem, parent: BaseNode & ChildrenMixin, ctx: 
   if (stroke) { node.strokes = [figmaPaint(stroke, node)]; node.strokeWeight = Math.max(0.25, item.size / 40); }
   const glyph = (item.ascent - item.descent) * item.size, lineHeight = item.lineHeight ?? glyph;
   node.lineHeight = { unit: 'PIXELS', value: Math.max(1, lineHeight) };
-  node.textAutoResize = 'WIDTH_AND_HEIGHT';
-  node.textAlignHorizontal = item.align;
+  if (item.wrap) { node.resize(Math.max(1, item.wrap), node.height); node.textAutoResize = 'HEIGHT'; }
+  else node.textAutoResize = 'WIDTH_AND_HEIGHT';
+  node.textAlignHorizontal = item.wrap || item.align !== 'JUSTIFIED' ? item.align : 'LEFT';
   // A bigger gap after a line, as under a heading, is space after that paragraph.
   const lines = node.characters.split('\n');
   let at = 0;
@@ -185,13 +231,25 @@ async function buildText(item: TextItem, parent: BaseNode & ChildrenMixin, ctx: 
   // then sits half the extra space plus the ascent below the top.
   const baseline = (lineHeight - glyph) / 2 + item.ascent * item.size;
   if (Math.abs(item.angle) < 0.001) {
-    const x = item.align === 'LEFT' ? item.left : item.align === 'RIGHT' ? item.right - node.width : (item.left + item.right) / 2 - node.width / 2;
+    const x = item.wrap || item.align === 'LEFT' || item.align === 'JUSTIFIED' ? item.left : item.align === 'RIGHT' ? item.right - node.width : (item.left + item.right) / 2 - node.width / 2;
     node.x = x; node.y = item.origin[1] - baseline;
+    if (item.ink) toInk(node, item, ctx.root);
   } else {
     const cos = Math.cos(item.angle), sin = Math.sin(item.angle);
     node.relativeTransform = [[cos, -sin, item.origin[0] + baseline * sin], [sin, cos, item.origin[1] - baseline * cos]];
   }
   return node;
+}
+
+// A layered file knows where its text's glyphs were drawn but not the font's
+// measurements, so the text moves down or up until its glyphs start at the
+// same height. A big difference means the glyphs aren't comparable, as with a
+// replacement font, and the text stays where it was placed.
+function toInk(node: TextNode, item: TextItem, root: FrameNode) {
+  const drawn = node.absoluteRenderBounds, top = item.ink![1];
+  if (!drawn || drawn.height <= 0) return;
+  const off = top - (drawn.y - root.absoluteTransform[1][2]);
+  if (Math.abs(off) < 1.5 * item.size) node.y += off;
 }
 
 // Figma may set the same font a little wider or narrower than the PDF did: a
@@ -221,7 +279,7 @@ async function buildItems(items: Item[], parent: BaseNode & ChildrenMixin, ctx: 
   for (const item of items) {
     if (item.type === 'path' || item.type === 'image' || item.type === 'text') {
       const node = item.type === 'path' ? await buildPath(item, parent) : item.type === 'image' ? await buildImage(item, parent, images) : await buildText(item, parent, ctx);
-      if (node) made.push(node);
+      if (node) made.push(asLayer(node, item));
       await ctx.track.tick();
     }
     else if (item.type === 'softmask') {
@@ -233,7 +291,7 @@ async function buildItems(items: Item[], parent: BaseNode & ChildrenMixin, ctx: 
       if (!layers.length) { mask.remove(); continue; }
       const group = figma.group([mask, ...layers], parent);
       group.name = 'Mask group';
-      made.push(group);
+      made.push(asLayer(group, item));
     }
     else {
       // Groups need their layers when they are made: build the layers in
@@ -246,11 +304,35 @@ async function buildItems(items: Item[], parent: BaseNode & ChildrenMixin, ctx: 
       const group = figma.group(layers, parent);
       group.name = item.type === 'clip' ? 'Clip group' : 'Group';
       if (item.type === 'group') { if (item.opacity < 1) group.opacity = clamp01(item.opacity); if (item.blend !== 'NORMAL') group.blendMode = item.blend; }
-      made.push(group);
+      made.push(asLayer(group, item));
     }
   }
   if (parent === ctx.root) await ctx.track.phase('layout');
   return arrange(made, parent, ctx);
+}
+
+// A layer's own name, visibility, opacity, blend mode, shadows and outline.
+function asLayer<T extends SceneNode>(node: T, item: Layer): T {
+  if (item.name) { node.name = item.name.slice(0, 200); named.add(node); }
+  const blended = node as T & BlendMixin;
+  if (item.layerOpacity !== undefined && item.layerOpacity < 1) blended.opacity = clamp01(item.layerOpacity);
+  if (item.layerBlend && item.layerBlend !== 'NORMAL') blended.blendMode = item.layerBlend;
+  if (item.effects?.length) blended.effects = item.effects.map(e => {
+    const color = { ...rgb(e.color), a: clamp01(e.opacity) }, offset = { x: e.offset[0], y: e.offset[1] }, radius = Math.max(0, e.radius);
+    // Figma spreads a shadow only around a box.
+    const spread = node.type === 'RECTANGLE' || node.type === 'FRAME' ? e.spread : 0;
+    return e.type === 'DROP_SHADOW'
+      ? { type: 'DROP_SHADOW', color, offset, radius, spread, visible: true, blendMode: 'NORMAL', showShadowBehindNode: false }
+      : { type: 'INNER_SHADOW', color, offset, radius, spread, visible: true, blendMode: 'NORMAL' };
+  });
+  if (item.outline && 'strokes' in node) {
+    const shape = node as T & GeometryMixin & MinimalStrokesMixin;
+    shape.strokes = [figmaPaint(item.outline.paint, node)];
+    shape.strokeWeight = Math.max(0.01, item.outline.weight);
+    shape.strokeAlign = item.outline.align;
+  }
+  if (item.hidden) node.visible = false;
+  return node;
 }
 
 // Boxes with text in them become auto-layout frames: the box's fill, border
@@ -277,7 +359,7 @@ const mean = (v: number[]) => v.length ? Math.round(v.reduce((a, b) => a + b, 0)
 const hundredth = (v: number) => Math.max(0, Math.round(v * 100) / 100);
 function arrange(made: SceneNode[], parent: BaseNode & ChildrenMixin, ctx: PageContext): SceneNode[] {
   let list = made.slice();
-  const candidates = list.filter(n => boxes.has(n)).sort((a, b) => a.width * a.height - b.width * b.height) as RectangleNode[];
+  const candidates = list.filter(n => boxes.has(n) && n.visible && (n as RectangleNode).opacity === 1).sort((a, b) => a.width * a.height - b.width * b.height) as RectangleNode[];
   for (const box of candidates) {
     const at = list.indexOf(box), b = areaOf(box);
     // A box the size of the page is the page's background, not a box.
@@ -285,6 +367,8 @@ function arrange(made: SceneNode[], parent: BaseNode & ChildrenMixin, ctx: PageC
     const inside: SceneNode[] = [], across: Area[] = [];
     let border: RectangleNode | null = null;
     for (const n of list.slice(at + 1)) {
+      // A hidden layer stays where it is, on top.
+      if (!n.visible) continue;
       const r = areaOf(n);
       if (!meets(b, r)) continue;
       // Something on top that crosses the box's edge stays on top of the frame;
@@ -302,11 +386,13 @@ function arrange(made: SceneNode[], parent: BaseNode & ChildrenMixin, ctx: PageC
     const content = inside.filter(n => !plan.dividers.has(n)).map(areaOf).reduce(union);
     const frame = figma.createFrame();
     parent.insertChild(parent.children.indexOf(box), frame);
-    frame.name = firstText(inside.find(n => firstText(n))!)!.characters.split('\n')[0].trim().slice(0, 40) || 'Box';
+    // A box the file named keeps its name; otherwise its first text names it.
+    frame.name = named.has(box) ? box.name : firstText(inside.find(n => firstText(n))!)!.characters.split('\n')[0].trim().slice(0, 40) || 'Box';
     frame.fills = [...box.fills as Paint[]];
     const outline = border ?? box;
     frame.strokes = [...outline.strokes];
-    if (outline.strokes.length) { frame.strokeWeight = outline.strokeWeight as number; frame.strokeAlign = 'CENTER'; if (outline.dashPattern.length) frame.dashPattern = [...outline.dashPattern]; }
+    if (outline.strokes.length) { frame.strokeWeight = outline.strokeWeight as number; frame.strokeAlign = outline.strokeAlign; if (outline.dashPattern.length) frame.dashPattern = [...outline.dashPattern]; }
+    frame.effects = [...box.effects];
     frame.topLeftRadius = box.topLeftRadius; frame.topRightRadius = box.topRightRadius; frame.bottomRightRadius = box.bottomRightRadius; frame.bottomLeftRadius = box.bottomLeftRadius;
     frame.clipsContent = false;
     fill(frame, plan.tree, plan, plan.align);
@@ -315,7 +401,9 @@ function arrange(made: SceneNode[], parent: BaseNode & ChildrenMixin, ctx: PageC
     const row = plan.mode === 'HORIZONTAL', [lead, trail] = row ? [left, right] : [top, bottom];
     const even = (a: number, z: number) => Math.abs(a - z) <= Math.max(1, 0.1 * (a + z));
     const primary: Edge = even(lead, trail) ? 'CENTER' : lead < trail ? 'MIN' : 'MAX';
-    frame.primaryAxisAlignItems = primary;
+    // Members pushed out to both ends, as a footer's notice and its link, stay
+    // at the ends: the gap between them is whatever room is left.
+    frame.primaryAxisAlignItems = primary === 'CENTER' && plan.tree.items.length > 1 && plan.tree.gap > lead + trail ? 'SPACE_BETWEEN' : primary;
     // The far side keeps only the smaller padding: the frame's fixed size
     // keeps the box, and its content keeps the room up to that side.
     const slack = (a: number, z: number, edge: Edge): [number, number] => edge === 'MIN' ? [a, Math.min(a, z)] : edge === 'MAX' ? [Math.min(a, z), z] : even(a, z) ? [Math.min(a, z), Math.min(a, z)] : [a, z];
@@ -431,7 +519,8 @@ export async function buildPage(page: ScenePage, name: string, position: { x: nu
   frame.name = name;
   frame.resize(Math.max(1, page.width), Math.max(1, page.height));
   frame.x = position.x; frame.y = position.y;
-  frame.fills = [{ type: 'SOLID', color: { r: 1, g: 1, b: 1 } }];
+  const background = page.background === undefined ? '#ffffff' : page.background;
+  frame.fills = background ? [{ type: 'SOLID', color: rgb(background) }] : [];
   frame.clipsContent = true;
   // A page that fails part way leaves nothing behind on the canvas.
   try { return await fillPage(frame, page, ctx); }

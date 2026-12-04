@@ -1,4 +1,4 @@
-# Super PDF
+# DH Forge
 
 Figma plugin with two tools:
 
@@ -13,25 +13,25 @@ Requires **Figma Desktop**. The repository includes the ready-to-run plugin in `
 
 1. Download and extract the repository, or clone it from GitHub.
 2. In a Figma Design file, choose **Plugins → Development → Import plugin from manifest**.
-3. Select the root `manifest.json`, then run **Super PDF**.
+3. Select the root `manifest.json`, then run **DH Forge**.
 
 Keep `manifest.json` and the `dist` folder together. If you move the folder, reimport its manifest from the new location.
 
 ## Compress PDF
 
-Run **Super PDF** and choose **Compress PDF**. Select frames, components, or component instances, set their order, choose compression, and export.
+Run **DH Forge** and choose **Compress PDF**. Select frames, components, or component instances, set their order, choose compression, and export.
 
 - **Output:** one PDF file with a separate page for each selected frame, component, or instance, in the listed order.
-- **Presets:** Balanced, Smallest, High quality, or Lossless. Custom DPI and quality are available. Image resolution is measured at the largest use of each shared image.
+- **Image settings:** image resolution (72–600 DPI, 144 by default) and image quality (40–100%, 82 by default). Image resolution is measured at the largest use of each shared image.
 - **Local processing:** original frames stay unchanged. If compression does not reduce size, the native export is returned.
-- **Vector compression:** large drawing streams are processed in bounded chunks. Balanced, Smallest, and High quality compact path coordinates with maximum page-space errors of 0.01, 0.02, and 0.001 PDF points respectively; text strings, colors, and transforms stay intact. Lossless preserves decoded drawing bytes.
-- **Repeated shapes:** Figma writes text as outlines, so the same letter can repeat thousands of times. Balanced, Smallest, and High quality store each repeated filled outline once and place it by reference, within the same maximum errors. Text and artwork stay vector, and searchable text is unchanged.
+- **Vector compression:** large drawing streams are processed in bounded chunks. Path coordinates are compacted with a maximum page-space error of 0.01 PDF points; text strings, colors, and transforms stay intact.
+- **Repeated shapes:** Figma writes text as outlines, so the same letter can repeat thousands of times. Each repeated filled outline is stored once and placed by reference, within the same maximum error. Text and artwork stay vector, and searchable text is unchanged.
 - **Long pages:** each selected item uses native PDF export without an arbitrary pixel-height limit. Frames retain their original size, vector artwork, and listed order.
 - **Large selections:** the plugin compresses native exports in batches and joins them into one PDF. The combined native exports can exceed 200 MiB. The limits are 300 frames, 200 MiB for any individual native frame, and 256 MiB for the compressed output. Figma must be able to export each frame.
 
 ## Import PDF
 
-Run **Super PDF** and choose **Import PDF**. Drop a PDF or choose one, pick the pages, and import. Each page becomes a frame named after its page number, placed beside your view.
+Run **DH Forge** and choose **Import PDF**. Drop a PDF or choose one, pick the pages, and import. Each page becomes a frame named after its page number, placed beside your view.
 
 - **Editable layers:** text, shapes, gradients, and images become Figma layers. Each block of text becomes one text layer, with its line spacing, alignment, paragraph spacing, and superscripts such as m² kept. Illustrator PDFs are the main target.
 - **Fonts:** text uses your fonts in Figma. For a missing font, pick a replacement; weight and italic carry over, and the summary lists every replacement.

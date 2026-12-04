@@ -59,6 +59,13 @@ async function pageFonts(bytes, count) {
     return Array.from({ length: count }, () => []);
   }
 }
+// Illustrator saves a .ai file without its PDF copy when Create PDF Compatible
+// File is off. Its one page then only says to save it again with it on.
+export async function savedWithoutPdf(doc) {
+  if (doc.numPages !== 1) return false;
+  const text = (await (await doc.getPage(1)).getTextContent()).items.map(item => item.str).join(' ');
+  return /without PDF Content|PDF Compatible File/i.test(text);
+}
 export const cleanFontName = name => name.replace(/^[A-Z]{6}\+/, '').replace(/-Identity-[HV]$/, '');
 
 export async function renderThumbnail(doc, n, width) {
@@ -80,7 +87,7 @@ export async function readPageImage(doc, n) {
   return { width: round(base.width), height: round(base.height), images: { page: bytes }, nodes: [{ type: 'image', id: 'page', matrix: [base.width, 0, 0, base.height, 0, 0], opacity: 1 }], warnings: {} };
 }
 
-async function canvasBytes(canvas, opaque) {
+export async function canvasBytes(canvas, opaque) {
   const blob = await new Promise(resolve => canvas.toBlob(resolve, opaque ? 'image/jpeg' : 'image/png', 0.92));
   return new Uint8Array(await blob.arrayBuffer());
 }
@@ -126,7 +133,7 @@ const hexRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
 // Figma fills only closed outlines, so `close` says which ones to close here:
 // 'all' for fills and clips, 'touching' (only outlines that already end where
 // they start) for shapes that are also stroked, 'none' for plain lines.
-function pathData(draw, m, close = 'all') {
+export function pathData(draw, m, close = 'all') {
   if (!draw?.length) return null; // pdf.js passes no data for an empty path
   const grow = (b, x0, y0, x1 = x0, y1 = y0) => b ? [Math.min(b[0], x0), Math.min(b[1], y0), Math.max(b[2], x1), Math.max(b[3], y1)] : [x0, y0, x1, y1];
   let d = '', bounds = null, sub = '', box = null, start = null, at = null, cur = null, drawn = false, closed = false, i = 0;
@@ -180,7 +187,7 @@ const isRect = d => { const m = d.match(/^M (\S+) (\S+) L (\S+) (\S+) L (\S+) (\
 // sitting in one can become an auto-layout frame with the box's fill, border
 // and corners. Gives the corner radii: top left, top right, bottom right,
 // bottom left.
-function boxShape(d, bounds) {
+export function boxShape(d, bounds) {
   const [x0, y0, x1, y1] = bounds, w = x1 - x0, h = y1 - y0, tol = 0.6, t = d.split(' ');
   if (Math.min(w, h) < 12) return null;
   const pts = [], curved = [];
@@ -489,7 +496,22 @@ export async function readPage(doc, n) {
       fonts[id] = { name: cleanFontName(f.name || f.loadedName || ''), loaded: f.loadedName, forms: {}, type3: !!f.isType3Font, invisible, matrix: f.fontMatrix || [0.001], ascent: f.ascent || 0.9, descent: f.descent || -0.25 };
     }
   }
-  return { width: round(viewport.width), height: round(viewport.height), nodes: await uprightCrops(finish(root, [0, 0, viewport.width, viewport.height]), images), images, warnings };
+  const view = [0, 0, viewport.width, viewport.height];
+  return { width: round(viewport.width), height: round(viewport.height), nodes: await uprightCrops(onPage(finish(root, view), view), images), images, warnings };
+}
+
+// Layers wholly off the page can't be seen, and are left out: a PDF can draw
+// past its page, and an EPS's artboards each show part of one drawing.
+function onPage(nodes, view) {
+  const out = [];
+  for (const node of nodes) {
+    // A turned line of text has only a rough box: it stays.
+    if (!(node.type === 'text' && node.angle) && !intersect(boundsOf(node), view)) continue;
+    if (node.type !== 'group' && node.type !== 'clip') { out.push(node); continue; }
+    const children = onPage(node.children, view);
+    if (children.length) out.push({ ...node, children });
+  }
+  return out;
 }
 
 // Text runs become text layers: runs on one baseline join into a line, and
@@ -652,7 +674,7 @@ function digitForm(font, fontChar, digit) {
   return form === 'super' ? SUPER[digit] : form === 'sub' ? SUB[digit] : digit;
 }
 const script = (text, table) => /[^ ,]/.test(text) && [...text].every(ch => table[ch] || ch === ',' || ch === ' ') ? [...text].map(ch => table[ch] || ch).join('') : null;
-function lines(runs) {
+export function lines(runs) {
   const result = [];
   for (const run of runs) {
     const line = result[result.length - 1], prev = line?.runs[line.runs.length - 1];
@@ -684,7 +706,7 @@ function lines(runs) {
   return result;
 }
 const sizes = line => line.runs.filter(r => r.text.trim()).map(r => r.size);
-function paragraphs(lines) {
+export function paragraphs(lines) {
   const out = [];
   let group = null;
   const close = () => { if (group) out.push(textNode(group)); group = null; };
@@ -711,6 +733,8 @@ function paragraphs(lines) {
   close();
   return out;
 }
+// Lines already known to be one paragraph, in this alignment.
+export const textLayer = (lines, align) => textNode({ lines, gaps: lines.slice(1).map((line, i) => line.start[1] - lines[i].start[1]), align });
 // One text layer. Spaces at the ends of lines go: they show nothing, and
 // would move centred or right-aligned lines in Figma. The closest lines set
 // the line height; a bigger gap is space after that paragraph.

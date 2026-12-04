@@ -1,5 +1,5 @@
 {
-  "name": "Super PDF",
+  "name": "DH Forge",
   "api": "1.0.0",
   "main": "dist/code.js",
   "ui": "dist/ui.html",
@@ -7,5 +7,5 @@
   "documentAccess": "dynamic-page",
   "networkAccess": { "allowedDomains": ["none"] },
   "permissions": ["teamlibrary"],
-  "relaunchButtons": [{ "command": "open", "name": "Open Super PDF" }]
+  "relaunchButtons": [{ "command": "open", "name": "Open DH Forge" }]
 }

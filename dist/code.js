@@ -21,7 +21,7 @@
   var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
 
   // src/import/tokens.ts
-  var emptyStats = () => ({ numbers: 0, kept: { spacing: 0, radius: 0, border: 0 }, frames: 0, modes: /* @__PURE__ */ new Set() });
+  var emptyStats = () => ({ numbers: 0, kept: { spacing: 0, radius: 0, border: 0 }, larger: 0, frames: 0, modes: /* @__PURE__ */ new Set() });
   var LIBRARY = "library:";
   async function designSystems() {
     const list = [];
@@ -145,11 +145,12 @@
   };
   function meantFor(token, scope) {
     if (token.component) return 0;
-    const named = namedFor(token.variable.name), scopes = token.scopes;
-    if (scopes.includes(scope) && !(named && named !== scope && !scopes.includes(named))) return 1;
-    if (named !== scope) return 0;
+    const named2 = namedFor(token.variable.name), scopes = token.scopes;
+    if (scopes.includes(scope) && !(named2 && named2 !== scope && !scopes.includes(named2))) return 1;
+    if (named2 !== scope) return 0;
     return scopes.includes("ALL_SCOPES") ? 1 : 2;
   }
+  var BEYOND = 1.25;
   function numberFor(tokens, value, scope, pill = 0) {
     const meant = tokens.numbers.filter((t) => meantFor(t, scope) === 1), list = meant.length ? meant : tokens.numbers.filter((t) => meantFor(t, scope) === 2);
     if (!list.length) return "none";
@@ -160,12 +161,17 @@
       const round = list.filter((t) => t.value >= pill - 0.5).sort((a, b) => a.value - b.value)[0];
       if (round) return round.variable;
     }
+    if (scope === "GAP" && value > BEYOND * Math.max(...list.map((t) => t.value))) return "larger";
     return list.reduce((a, b) => Math.abs(b.value - value) < Math.abs(a.value - value) ? b : a).variable;
   }
   function bindNumber(node, fields, value, scope, kind, tokens, stats, pill = 0) {
     const found = numberFor(tokens, value, scope, pill);
     if (found === "none") {
       if (Math.abs(value) > 0.01) stats.kept[kind]++;
+      return;
+    }
+    if (found === "larger") {
+      stats.larger++;
       return;
     }
     if (!found) return;
@@ -188,7 +194,8 @@
       for (const [value, fields] of sizes) bindNumber(node, fields, value, "CORNER_RADIUS", "radius", tokens, stats, value >= half - 0.5 ? half : 0);
     }
     if (node.type === "FRAME" && node.layoutMode !== "NONE") {
-      for (const field of ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "itemSpacing"]) if (node[field] > 0.01) bindNumber(node, [field], node[field], "GAP", "spacing", tokens, stats);
+      const fields = node.primaryAxisAlignItems === "SPACE_BETWEEN" ? ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"] : ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "itemSpacing"];
+      for (const field of fields) if (node[field] > 0.01) bindNumber(node, [field], node[field], "GAP", "spacing", tokens, stats);
     }
   }
 
@@ -224,7 +231,7 @@
   function figmaPaint(paint, box) {
     if (paint.type === "SOLID") return { type: "SOLID", color: rgb(paint.color), opacity: clamp01(paint.opacity) };
     const w = box.width || 1, h = box.height || 1, norm = (p) => [(p[0] - box.x) / w, (p[1] - box.y) / h];
-    const stops = paint.stops.map(([position, color]) => ({ position: clamp01(position), color: __spreadProps(__spreadValues({}, rgb(color)), { a: 1 }) }));
+    const stops = paint.stops.map(([position, color, alpha]) => ({ position: clamp01(position), color: __spreadProps(__spreadValues({}, rgb(color)), { a: clamp01(alpha != null ? alpha : 1) }) }));
     let m;
     if (paint.type === "LINEAR") {
       const s = norm(paint.from), e = norm(paint.to), a = [e[0] - s[0], e[1] - s[1]], b = [-a[1], a[0]];
@@ -247,20 +254,21 @@
     }).join(" ");
   }
   function paintShape(node, item) {
-    var _a, _b, _c, _d, _e;
+    var _a, _b, _c, _d, _e, _f;
     node.fills = item.fill ? [figmaPaint(item.fill, node)] : [];
     if (item.stroke) {
       node.strokes = [figmaPaint(item.stroke, node)];
       node.strokeWeight = (_a = item.strokeWeight) != null ? _a : 1;
-      node.strokeAlign = "CENTER";
-      node.strokeCap = (_b = item.cap) != null ? _b : "NONE";
-      node.strokeJoin = (_c = item.join) != null ? _c : "MITER";
-      node.strokeMiterLimit = Math.max(1, Math.min((_d = item.miter) != null ? _d : 10, 100));
-      if ((_e = item.dash) == null ? void 0 : _e.length) node.dashPattern = item.dash;
+      node.strokeAlign = (_b = item.align) != null ? _b : "CENTER";
+      node.strokeCap = (_c = item.cap) != null ? _c : "NONE";
+      node.strokeJoin = (_d = item.join) != null ? _d : "MITER";
+      node.strokeMiterLimit = Math.max(1, Math.min((_e = item.miter) != null ? _e : 10, 16));
+      if ((_f = item.dash) == null ? void 0 : _f.length) node.dashPattern = item.dash;
     } else node.strokes = [];
     if (item.blend && item.blend !== "NORMAL") node.blendMode = item.blend;
   }
   async function buildPath(item, parent) {
+    if (item.type === "path" && item.parts && item.parts.length > 1) return buildParts(item, parent);
     if (item.type === "path" && item.box) return buildBox(item, parent);
     const node = figma.createVector();
     parent.appendChild(node);
@@ -276,7 +284,31 @@
     paintShape(node, item);
     return node;
   }
+  function buildParts(item, parent) {
+    const vector = (part) => {
+      var _a;
+      const node = figma.createVector();
+      parent.appendChild(node);
+      const [x, y] = (_a = part.bounds) != null ? _a : item.bounds;
+      node.vectorPaths = [{ windingRule: part.rule, data: shift(part.d, -x, -y) }];
+      node.x = x;
+      node.y = y;
+      node.fills = [{ type: "SOLID", color: { r: 0, g: 0, b: 0 } }];
+      node.strokes = [];
+      return node;
+    };
+    const [first, ...rest] = item.parts;
+    let shape = vector(first);
+    for (const part of rest) {
+      const next = vector(part), pair = [shape, next];
+      shape = part.op === "SUBTRACT" ? figma.subtract(pair, parent) : part.op === "INTERSECT" ? figma.intersect(pair, parent) : part.op === "EXCLUDE" ? figma.exclude(pair, parent) : figma.union(pair, parent);
+    }
+    shape.name = "Shape";
+    paintShape(shape, item);
+    return shape;
+  }
   var boxes = /* @__PURE__ */ new WeakSet();
+  var named = /* @__PURE__ */ new WeakSet();
   function buildBox(item, parent) {
     const [x0, y0, x1, y1] = item.bounds, node = figma.createRectangle();
     parent.appendChild(node);
@@ -351,6 +383,8 @@
         node.setRangeFontSize(start, end, Math.max(1, segment.size));
         node.setRangeFills(start, end, segment.fill ? [figmaPaint(segment.fill, node)] : []);
         if (segment.letterSpacing) node.setRangeLetterSpacing(start, end, { unit: "PIXELS", value: segment.letterSpacing });
+        if (segment.underline || segment.strike) node.setRangeTextDecoration(start, end, segment.underline ? "UNDERLINE" : "STRIKETHROUGH");
+        if (segment.caps) node.setRangeTextCase(start, end, "UPPER");
       }
       start = end;
     });
@@ -361,8 +395,11 @@
     }
     const glyph = (item.ascent - item.descent) * item.size, lineHeight = (_b = item.lineHeight) != null ? _b : glyph;
     node.lineHeight = { unit: "PIXELS", value: Math.max(1, lineHeight) };
-    node.textAutoResize = "WIDTH_AND_HEIGHT";
-    node.textAlignHorizontal = item.align;
+    if (item.wrap) {
+      node.resize(Math.max(1, item.wrap), node.height);
+      node.textAutoResize = "HEIGHT";
+    } else node.textAutoResize = "WIDTH_AND_HEIGHT";
+    node.textAlignHorizontal = item.wrap || item.align !== "JUSTIFIED" ? item.align : "LEFT";
     const lines = node.characters.split("\n");
     let at = 0;
     lines.forEach((line, i) => {
@@ -374,14 +411,21 @@
     fitWidth(node, item, lines);
     const baseline = (lineHeight - glyph) / 2 + item.ascent * item.size;
     if (Math.abs(item.angle) < 1e-3) {
-      const x = item.align === "LEFT" ? item.left : item.align === "RIGHT" ? item.right - node.width : (item.left + item.right) / 2 - node.width / 2;
+      const x = item.wrap || item.align === "LEFT" || item.align === "JUSTIFIED" ? item.left : item.align === "RIGHT" ? item.right - node.width : (item.left + item.right) / 2 - node.width / 2;
       node.x = x;
       node.y = item.origin[1] - baseline;
+      if (item.ink) toInk(node, item, ctx.root);
     } else {
       const cos = Math.cos(item.angle), sin = Math.sin(item.angle);
       node.relativeTransform = [[cos, -sin, item.origin[0] + baseline * sin], [sin, cos, item.origin[1] - baseline * cos]];
     }
     return node;
+  }
+  function toInk(node, item, root) {
+    const drawn = node.absoluteRenderBounds, top = item.ink[1];
+    if (!drawn || drawn.height <= 0) return;
+    const off = top - (drawn.y - root.absoluteTransform[1][2]);
+    if (Math.abs(off) < 1.5 * item.size) node.y += off;
   }
   function fitWidth(node, item, lines) {
     var _a;
@@ -406,7 +450,7 @@
     for (const item of items) {
       if (item.type === "path" || item.type === "image" || item.type === "text") {
         const node = item.type === "path" ? await buildPath(item, parent) : item.type === "image" ? await buildImage(item, parent, images) : await buildText(item, parent, ctx);
-        if (node) made.push(node);
+        if (node) made.push(asLayer(node, item));
         await ctx.track.tick();
       } else if (item.type === "softmask") {
         const [art, ...rest] = item.children, shapes = await buildItems(art.children, parent, ctx, images);
@@ -422,7 +466,7 @@
         }
         const group = figma.group([mask, ...layers], parent);
         group.name = "Mask group";
-        made.push(group);
+        made.push(asLayer(group, item));
       } else {
         const layers = [];
         if (item.type === "clip") {
@@ -441,11 +485,34 @@
           if (item.opacity < 1) group.opacity = clamp01(item.opacity);
           if (item.blend !== "NORMAL") group.blendMode = item.blend;
         }
-        made.push(group);
+        made.push(asLayer(group, item));
       }
     }
     if (parent === ctx.root) await ctx.track.phase("layout");
     return arrange(made, parent, ctx);
+  }
+  function asLayer(node, item) {
+    var _a;
+    if (item.name) {
+      node.name = item.name.slice(0, 200);
+      named.add(node);
+    }
+    const blended = node;
+    if (item.layerOpacity !== void 0 && item.layerOpacity < 1) blended.opacity = clamp01(item.layerOpacity);
+    if (item.layerBlend && item.layerBlend !== "NORMAL") blended.blendMode = item.layerBlend;
+    if ((_a = item.effects) == null ? void 0 : _a.length) blended.effects = item.effects.map((e) => {
+      const color = __spreadProps(__spreadValues({}, rgb(e.color)), { a: clamp01(e.opacity) }), offset = { x: e.offset[0], y: e.offset[1] }, radius = Math.max(0, e.radius);
+      const spread = node.type === "RECTANGLE" || node.type === "FRAME" ? e.spread : 0;
+      return e.type === "DROP_SHADOW" ? { type: "DROP_SHADOW", color, offset, radius, spread, visible: true, blendMode: "NORMAL", showShadowBehindNode: false } : { type: "INNER_SHADOW", color, offset, radius, spread, visible: true, blendMode: "NORMAL" };
+    });
+    if (item.outline && "strokes" in node) {
+      const shape = node;
+      shape.strokes = [figmaPaint(item.outline.paint, node)];
+      shape.strokeWeight = Math.max(0.01, item.outline.weight);
+      shape.strokeAlign = item.outline.align;
+    }
+    if (item.hidden) node.visible = false;
+    return node;
   }
   var areaOf = (n) => ({ x: n.x, y: n.y, w: n.width, h: n.height });
   var within = (o, i) => i.x >= o.x - 0.5 && i.y >= o.y - 0.5 && i.x + i.w <= o.x + o.w + 0.5 && i.y + i.h <= o.y + o.h + 0.5;
@@ -459,13 +526,14 @@
   var hundredth = (v) => Math.max(0, Math.round(v * 100) / 100);
   function arrange(made, parent, ctx) {
     let list = made.slice();
-    const candidates = list.filter((n) => boxes.has(n)).sort((a, b) => a.width * a.height - b.width * b.height);
+    const candidates = list.filter((n) => boxes.has(n) && n.visible && n.opacity === 1).sort((a, b) => a.width * a.height - b.width * b.height);
     for (const box of candidates) {
       const at = list.indexOf(box), b = areaOf(box);
       if (at < 0 || b.w * b.h > ctx.area / 2) continue;
       const inside = [], across = [];
       let border = null;
       for (const n of list.slice(at + 1)) {
+        if (!n.visible) continue;
         const r = areaOf(n);
         if (!meets(b, r)) continue;
         if (!within(b, r)) {
@@ -486,15 +554,16 @@
       const content = inside.filter((n) => !plan.dividers.has(n)).map(areaOf).reduce(union);
       const frame = figma.createFrame();
       parent.insertChild(parent.children.indexOf(box), frame);
-      frame.name = firstText(inside.find((n) => firstText(n))).characters.split("\n")[0].trim().slice(0, 40) || "Box";
+      frame.name = named.has(box) ? box.name : firstText(inside.find((n) => firstText(n))).characters.split("\n")[0].trim().slice(0, 40) || "Box";
       frame.fills = [...box.fills];
       const outline = border != null ? border : box;
       frame.strokes = [...outline.strokes];
       if (outline.strokes.length) {
         frame.strokeWeight = outline.strokeWeight;
-        frame.strokeAlign = "CENTER";
+        frame.strokeAlign = outline.strokeAlign;
         if (outline.dashPattern.length) frame.dashPattern = [...outline.dashPattern];
       }
+      frame.effects = [...box.effects];
       frame.topLeftRadius = box.topLeftRadius;
       frame.topRightRadius = box.topRightRadius;
       frame.bottomRightRadius = box.bottomRightRadius;
@@ -505,7 +574,7 @@
       const row = plan.mode === "HORIZONTAL", [lead, trail] = row ? [left, right] : [top, bottom];
       const even = (a, z) => Math.abs(a - z) <= Math.max(1, 0.1 * (a + z));
       const primary = even(lead, trail) ? "CENTER" : lead < trail ? "MIN" : "MAX";
-      frame.primaryAxisAlignItems = primary;
+      frame.primaryAxisAlignItems = primary === "CENTER" && plan.tree.items.length > 1 && plan.tree.gap > lead + trail ? "SPACE_BETWEEN" : primary;
       const slack = (a, z, edge) => edge === "MIN" ? [a, Math.min(a, z)] : edge === "MAX" ? [Math.min(a, z), z] : even(a, z) ? [Math.min(a, z), Math.min(a, z)] : [a, z];
       const acrossEdge = row ? primary : plan.align, downEdge = row ? plan.align : primary;
       [frame.paddingLeft, frame.paddingRight] = slack(left, right, acrossEdge);
@@ -630,7 +699,8 @@
     frame.resize(Math.max(1, page.width), Math.max(1, page.height));
     frame.x = position.x;
     frame.y = position.y;
-    frame.fills = [{ type: "SOLID", color: { r: 1, g: 1, b: 1 } }];
+    const background = page.background === void 0 ? "#ffffff" : page.background;
+    frame.fills = background ? [{ type: "SOLID", color: rgb(background) }] : [];
     frame.clipsContent = true;
     try {
       return await fillPage(frame, page, ctx);
@@ -756,7 +826,7 @@
     return names;
   };
   async function onImport(msg) {
-    var _a, _b, _c, _d, _e, _f, _g;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i;
     if (msg.type === "import-fonts") {
       const index = await loadFonts();
       const list = ((_a = msg.names) != null ? _a : []).filter((n) => typeof n === "string").slice(0, 500).map((name) => ({ name, found: matchFont(name, index) }));
@@ -778,7 +848,7 @@
           map.set(name, found);
           continue;
         }
-        const family = (_d = (_c = job.options.replacements) == null ? void 0 : _c[name]) != null ? _d : "Inter";
+        const family = (_f = (_e = (_c = job.options.replacements) == null ? void 0 : _c[name]) != null ? _e : (_d = job.options.replacements) == null ? void 0 : _d[name.split(/[-,]/)[0]]) != null ? _f : "Inter";
         map.set(name, replacementFont(name, index.families.has(family) ? family : "Inter", index));
         job.replaced.set(name, index.families.has(family) ? family : "Inter");
       }
@@ -787,14 +857,15 @@
           post({ type: "import-page-progress", requestId: job.requestId, index: msg.index, phase, done, total });
           await new Promise((resolve2) => setTimeout(resolve2, 0));
         };
-        const frame = await buildPage(page, `Page ${(_e = msg.n) != null ? _e : job.frames.length + 1}`, job.next, { fonts: map, system: job.system, stats: job.stats, progress });
+        const name = typeof msg.name === "string" && msg.name.trim() ? msg.name.trim().slice(0, 200) : `Page ${(_g = msg.n) != null ? _g : job.frames.length + 1}`;
+        const frame = await buildPage(page, name, job.next, { fonts: map, system: job.system, stats: job.stats, progress });
         job.frames.push(frame);
-        for (const [k, v] of Object.entries((_f = page.warnings) != null ? _f : {})) job.warnings[k] = ((_g = job.warnings[k]) != null ? _g : 0) + v;
+        for (const [k, v] of Object.entries((_h = page.warnings) != null ? _h : {})) job.warnings[k] = ((_i = job.warnings[k]) != null ? _i : 0) + v;
         if (job.options.arrange === "column") job.next = { x: job.next.x, y: frame.y + frame.height + 100 };
         else job.next = { x: frame.x + frame.width + 100, y: job.next.y };
         post({ type: "import-page-done", requestId: job.requestId, index: msg.index });
       } catch (error) {
-        post({ type: "import-error", requestId: job.requestId, message: `Page ${msg.n} could not be imported: ${error instanceof Error ? error.message : String(error)}` });
+        post({ type: "import-error", requestId: job.requestId, message: `${typeof msg.name === "string" && msg.name ? msg.name : `Page ${msg.n}`} could not be imported: ${error instanceof Error ? error.message : String(error)}` });
       }
     } else if (msg.type === "import-finish" && importJob && msg.requestId === importJob.requestId) {
       const job = importJob;
@@ -809,6 +880,7 @@
         system: system ? { name: system.name, modes: [...stats.modes] } : null,
         numbers: stats.numbers,
         kept: stats.kept,
+        larger: stats.larger,
         replaced: [...job.replaced].map(([from, to]) => ({ from, to })),
         warnings: job.warnings
       });
@@ -842,13 +914,16 @@
       await sendSelection();
     } else if (msg.type === "preferences" && msg.preferences && typeof msg.preferences === "object") {
       const p = msg.preferences;
-      if (["smallest", "balanced", "print", "lossless"].includes(p.preset || "") && typeof p.filename === "string") {
+      if (typeof p.filename === "string") {
+        const within2 = (v, lo, hi) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? v : void 0;
         const replacements = {};
         if (p.replacements && typeof p.replacements === "object") {
           for (const [k, v] of Object.entries(p.replacements).slice(0, 200)) if (typeof v === "string") replacements[k.slice(0, 200)] = v.slice(0, 200);
         }
         sessionPreferences = {
-          preset: p.preset,
+          preset: ["smallest", "balanced", "print", "lossless"].includes(p.preset || "") ? p.preset : "balanced",
+          dpi: within2(p.dpi, 72, 600),
+          quality: within2(p.quality, 40, 100),
           filename: p.filename.slice(0, 100),
           mode: p.mode === "import" ? "import" : "compress",
           importAs: p.importAs === "images" ? "images" : "layers",

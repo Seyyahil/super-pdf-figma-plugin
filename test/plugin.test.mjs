@@ -253,8 +253,8 @@ test('frame panel drags names, retains manual order on automatic selection updat
 test('selection names arrive through a nested Figma bridge and null-source messages',async()=>{
   const ui=await browser.newPage({viewport:{width:440,height:740}}),errors=[];ui.on('pageerror',e=>errors.push(e.message));await ui.goto(url+'/relay-host.html');const panel=ui.frame({name:'plugin'});
   await panel.locator('.frame').first().waitFor();assert.deepEqual(await panel.locator('.frame-name').allTextContents(),['1. Frame A','2. Frame B']);assert.equal(await panel.locator('#run').isDisabled(),false);
-  assert.equal(await panel.locator('#refresh').count(),0);assert.equal(await panel.locator('#sort').count(),0);assert.equal(await panel.locator('#target').count(),0);assert.equal(await panel.locator('header').count(),0);assert.equal(await panel.title(),'Super PDF');assert.equal(await panel.getByText('Runs locally',{exact:true}).count(),0);
-  assert.equal(await panel.locator('#upload-panel').count(),0);assert.equal(await panel.locator('#upload-tab').count(),0);assert.equal(await panel.locator('#import-view input[type=file]').count(),1);assert.equal(await panel.locator('input[type=file]').count(),1);assert.deepEqual(await panel.locator('[role=tablist] [role=tab]').allTextContents(),['Compress PDF','Import PDF']);assert.equal(await panel.locator('#frame-list img').count(),0);assert.equal(await panel.locator('#frame-list .small').count(),0);
+  assert.equal(await panel.locator('#refresh').count(),0);assert.equal(await panel.locator('#sort').count(),0);assert.equal(await panel.locator('#target').count(),0);assert.equal(await panel.locator('header').count(),0);assert.equal(await panel.title(),'DH Forge');assert.equal(await panel.getByText('Runs locally',{exact:true}).count(),0);
+  assert.equal(await panel.locator('#upload-panel').count(),0);assert.equal(await panel.locator('#upload-tab').count(),0);assert.equal(await panel.locator('#import-view input[type=file]').count(),1);assert.equal(await panel.locator('input[type=file]').count(),1);assert.deepEqual(await panel.locator('[role=tablist] [role=tab]').allTextContents(),['Compress PDF','Import']);assert.equal(await panel.locator('#frame-list img').count(),0);assert.equal(await panel.locator('#frame-list .small').count(),0);
   await panel.evaluate(()=>window.dispatchEvent(new MessageEvent('message',{source:null,data:{pluginMessage:{type:'selection',frames:[{id:'1:3',name:'Selected frame from desktop relay',width:375,height:900}],ignored:0}}})));
   assert.equal(await panel.locator('.frame-name').textContent(),'1. Selected frame from desktop relay');assert.equal(await panel.locator('#frame-count').textContent(),'1');assert.deepEqual(errors,[]);await ui.close();
 });
@@ -270,12 +270,12 @@ test('new selected frames appear during an active export and join the next expor
 
 test('late stored preferences cannot override settings while a PDF export is in progress',async()=>{
   const ui=await browser.newPage();await ui.goto(url+'/live-host.html');const panel=ui.frame({name:'plugin'});await panel.locator('.frame').first().waitFor();
-  await panel.locator('#preset').selectOption('print');await panel.locator('#run').click();await ui.waitForFunction(()=>typeof window.finishExport==='function');
+  await panel.locator('#dpi').fill('300');await panel.locator('#dpi').dispatchEvent('change');await panel.locator('#run').click();await ui.waitForFunction(()=>typeof window.finishExport==='function');
   await panel.evaluate(()=>window.dispatchEvent(new MessageEvent('message',{data:{pluginMessage:{type:'preferences',preferences:{preset:'smallest',filename:'Old preference'}}}})));
-  assert.equal(await panel.locator('#preset').inputValue(),'print');assert.equal(await panel.locator('#dpi').inputValue(),'300');
+  assert.equal(await panel.locator('#dpi').inputValue(),'300');
   await ui.evaluate(()=>window.finishExport());await panel.locator('#result-section').waitFor({state:'visible'});
   await panel.evaluate(()=>window.dispatchEvent(new MessageEvent('message',{data:{pluginMessage:{type:'preferences',preferences:{preset:'smallest',filename:'Old preference'}}}})));
-  assert.equal(await panel.locator('#preset').inputValue(),'print');assert.equal(await panel.locator('#result-section').isVisible(),true);await ui.close();
+  assert.equal(await panel.locator('#dpi').inputValue(),'300');assert.equal(await panel.locator('#result-section').isVisible(),true);await ui.close();
 });
 
 test('an error queued by a cancelled worker cannot terminate the next compression job',async()=>{
@@ -586,8 +586,7 @@ test('a real export over 200 MiB streams through the bundled worker into one ord
   const ui=await browser.newPage({acceptDownloads:true});
   try {
     await ui.goto(url+'/large-host.html'); const panel=ui.frame({name:'plugin'});
-    await panel.locator('.frame').first().waitFor(); await panel.locator('#preset').selectOption('smallest');
-    await panel.getByText('Image settings',{exact:true}).click();
+    await panel.locator('.frame').first().waitFor();
     await panel.locator('#dpi').fill('72'); await panel.locator('#quality').fill('40');
     await panel.locator('#run').click();
     await panel.locator('#result-section').waitFor({state:'visible',timeout:90000});

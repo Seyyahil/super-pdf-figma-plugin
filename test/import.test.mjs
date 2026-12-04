@@ -1,11 +1,17 @@
 import { before, after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { deflateSync, zstdCompressSync } from 'node:zlib';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright';
 import { build } from 'esbuild';
 import { Font, FontNames, Encodings } from '@pdf-lib/standard-fonts';
-import { PDFDocument, PDFName, PDFRawStream, PDFOperator, PDFHexString, beginText, endText, setFontAndSize, moveText, showText, StandardFonts, rgb, pushGraphicsState, popGraphicsState, rectangle, clip, endPath, concatTransformationMatrix, drawObject, moveTo, lineTo, appendBezierCurve, fill, stroke, setFillingRgbColor, setStrokingRgbColor, setLineWidth, closePath } from 'pdf-lib';
+import { writePsd } from 'ag-psd';
+import { detect } from '../src/import/formats.js';
+import { pixelScale } from '../src/import/image.js';
+import { reread } from '../src/import/raster.js';
+import { epsToPdf, unpack, LEFT_OUT } from '../src/import/ghostscript.js';
+import { PDFDocument, PDFDict, PDFName, PDFRawStream, PDFOperator, PDFHexString, beginText, endText, setFontAndSize, moveText, showText, StandardFonts, rgb, pushGraphicsState, popGraphicsState, rectangle, clip, endPath, concatTransformationMatrix, drawObject, moveTo, lineTo, appendBezierCurve, fill, stroke, setFillingRgbColor, setStrokingRgbColor, setLineWidth, closePath } from 'pdf-lib';
 
 // A page with one of everything the importer reads, at known positions.
 // A superscript figure the PDF calls "2", as Illustrator writes m²: the font
@@ -113,6 +119,40 @@ async function importFixture() {
   return doc.save();
 }
 
+// A Photoshop file with one of each kind of layer, written with ag-psd.
+const pixels = (w, h, f) => { const data = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data.set(f(x, y), (y * w + x) * 4); return { width: w, height: h, data }; };
+const knot = (x, y, inX = x, inY = y, outX = x, outY = y) => ({ linked: false, points: [inX, inY, x, y, outX, outY] });
+const square = (x0, y0, x1, y1) => [knot(x0, y0), knot(x1, y0), knot(x1, y1), knot(x0, y1)];
+function roundedKnots(x, y, w, h, r) {
+  const k = 0.5523 * r;
+  return [knot(x + r, y, x + r - k, y), knot(x + w - r, y, x + w - r, y, x + w - r + k, y), knot(x + w, y + r, x + w, y + r - k), knot(x + w, y + h - r, x + w, y + h - r, x + w, y + h - r + k),
+    knot(x + w - r, y + h, x + w - r + k, y + h), knot(x + r, y + h, x + r, y + h, x + r - k, y + h), knot(x, y + h - r, x, y + h - r + k), knot(x, y + r, x, y + r, x, y + r - k)];
+}
+function psdFixture() {
+  const shape = (name, color, paths, extra = {}) => ({ name, vectorFill: { type: 'color', color }, vectorMask: { paths }, ...extra });
+  const text = (name, value, transform, style, extra = {}) => ({ name, text: { text: value, transform, style, ...extra } });
+  const half = pixels(60, 20, x => [x < 30 ? 255 : 0, 0, 0, 255]);
+  return writePsd({
+    width: 400, height: 300, imageData: pixels(400, 300, () => [250, 250, 250, 255]),
+    children: [
+      { name: 'Background', top: 0, left: 0, bottom: 300, right: 400, imageData: pixels(400, 300, () => [250, 250, 250, 255]) },
+      { name: 'Photo', top: 20, left: 20, bottom: 70, right: 120, imageData: pixels(100, 50, (x, y) => [x * 2, y * 4, 100, 255]), opacity: 0.8, blendMode: 'multiply' },
+      shape('Card', { r: 30, g: 90, b: 200 }, [{ open: false, operation: 'combine', fillRule: 'non-zero', knots: roundedKnots(20, 100, 200, 60, 12) }],
+        { effects: { dropShadow: [{ enabled: true, size: { units: 'Pixels', value: 8 }, distance: { units: 'Pixels', value: 4 }, angle: 90, useGlobalLight: false, color: { r: 0, g: 0, b: 0 }, opacity: 0.5, blendMode: 'multiply' }] } }),
+      { name: 'Stripe', clipping: true, top: 100, left: 0, bottom: 130, right: 400, imageData: pixels(400, 30, (x, y) => [255, y * 8, 0, 255]) },
+      text('Title', 'Sign up', [1, 0, 0, 1, 30, 132], { font: { name: 'Inter-Bold' }, fontSize: 20, fillColor: { r: 255, g: 255, b: 255 }, tracking: 50 }),
+      { name: 'Copy', children: [
+        { ...text('Draft note', 'Draft', [1, 0, 0, 1, 20, 216], { font: { name: 'Roboto-Regular' }, fontSize: 16 }), hidden: true },
+        text('Body', 'Some longer body text that wraps in its box.', [1, 0, 0, 1, 200, 240], { font: { name: 'Roboto-Regular' }, fontSize: 14, fillColor: { r: 20, g: 20, b: 20 } }, { shapeType: 'box', boxBounds: [0, 0, 180, 50], paragraphStyle: { justification: 'center' } }),
+      ] },
+      shape('Ring', { r: 0, g: 160, b: 80 }, [{ open: false, operation: 'combine', fillRule: 'non-zero', knots: square(250, 20, 330, 80) }, { open: false, operation: 'subtract', fillRule: 'non-zero', knots: square(270, 40, 310, 60) }]),
+      shape('Dots', { r: 200, g: 0, b: 120 }, [{ open: false, operation: 'combine', fillRule: 'non-zero', knots: square(340, 20, 350, 30) }, { open: false, operation: 'combine', fillRule: 'non-zero', knots: square(360, 20, 370, 30) }]),
+      { name: 'Levels', adjustment: { type: 'brightness/contrast', brightness: 10, contrast: 0 } },
+      { name: 'Faded', top: 180, left: 20, bottom: 200, right: 80, imageData: half, mask: { top: 180, left: 20, bottom: 200, right: 80, defaultColor: 0, imageData: pixels(60, 20, x => x < 30 ? [255, 255, 255, 255] : [0, 0, 0, 255]) } },
+    ],
+  }, { generateThumbnail: false });
+}
+
 let browser, page, server, url, reader;
 const files = new Map();
 before(async () => {
@@ -120,9 +160,14 @@ before(async () => {
   files.set('/read.js', Buffer.from(bundle.outputFiles[0].text));
   files.set('/fixture.pdf', Buffer.from(await importFixture()));
   files.set('/ui.html', await readFile('dist/ui.html'));
+  files.set('/blocked-ui.html', files.get('/ui.html'));
+  const psd = await build({ entryPoints: ['src/import/psd.js'], bundle: true, write: false, format: 'iife', globalName: 'Psd', platform: 'browser', target: 'chrome110', logLevel: 'error' });
+  files.set('/psd.js', Buffer.from(psd.outputFiles[0].text));
+  files.set('/fixture.psd', Buffer.from(psdFixture()));
   server = createServer((req, res) => {
     if (req.url === '/') { res.setHeader('Content-Type', 'text/html'); res.end('<script src="/read.js"></script>'); return; }
     const file = files.get(req.url); if (!file) { res.writeHead(404); res.end(); return; }
+    if (req.url === '/blocked-ui.html') res.setHeader('Content-Security-Policy', "worker-src 'none'");
     res.setHeader('Content-Type', req.url.endsWith('.html') ? 'text/html' : req.url.endsWith('.pdf') ? 'application/pdf' : 'text/javascript'); res.end(file);
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r)); url = `http://127.0.0.1:${server.address().port}`;
@@ -282,8 +327,11 @@ function figmaMock({ fonts = [['Inter', 'Regular'], ['Inter', 'Bold'], ['Poppins
     for (const c of p.children) { if (c === n) break; along += (row ? c.width : c.height) + p.itemSpacing; }
     return row ? { x: o.x + along, y: o.y + p.paddingTop } : { x: o.x + p.paddingLeft, y: o.y + along };
   };
-  const base = type => { const node = { type, id: String(made.length + 1), children: [], x: 0, y: 0, width: 0, height: 0, fills: [], strokes: [], dashPattern: [], removed: false, bound: {}, appendChild(c) { detach(c); c.parent = this; this.children.push(c); }, insertChild(i, c) { detach(c); c.parent = this; this.children.splice(i, 0, c); }, remove() { const gone = n => { n.removed = true; n.children.forEach(gone); }; gone(this); detach(this); }, clone() { const copy = copyOf(this); this.parent?.appendChild(copy); return copy; }, setBoundVariable(field, v) { this.bound[field] = v.id; }, setExplicitVariableModeForCollection(c, modeId) { (this.modes ??= {})[c.id] = modeId; } };
+  const base = type => { const node = { type, id: String(made.length + 1), children: [], x: 0, y: 0, width: 0, height: 0, fills: [], strokes: [], dashPattern: [], effects: [], visible: true, opacity: 1, removed: false, bound: {}, appendChild(c) { detach(c); c.parent = this; this.children.push(c); }, insertChild(i, c) { detach(c); c.parent = this; this.children.splice(i, 0, c); }, remove() { const gone = n => { n.removed = true; n.children.forEach(gone); }; gone(this); detach(this); }, clone() { const copy = copyOf(this); this.parent?.appendChild(copy); return copy; }, setBoundVariable(field, v) { this.bound[field] = v.id; }, setExplicitVariableModeForCollection(c, modeId) { (this.modes ??= {})[c.id] = modeId; } };
     Object.defineProperty(node, 'absoluteBoundingBox', { get() { return { ...at(this), width: this.width, height: this.height }; } });
+    Object.defineProperty(node, 'absoluteTransform', { get() { const p = at(this); return [[1, 0, p.x], [0, 1, p.y]]; } });
+    // Figma refuses a miter limit above 16.
+    let miter = 4; Object.defineProperty(node, 'strokeMiterLimit', { get() { return miter; }, set(v) { if (!(v >= 0 && v <= 16)) throw new Error('strokeMiterLimit: expected number to be <=16'); miter = v; } });
     made.push(node); return node; };
   const CORNERS = ['topLeftRadius', 'topRightRadius', 'bottomRightRadius', 'bottomLeftRadius'];
   const sized = node => Object.defineProperty(Object.assign(node, { topLeftRadius: 0, topRightRadius: 0, bottomRightRadius: 0, bottomLeftRadius: 0, resize(w, h) { this.width = w; this.height = h; } }), 'cornerRadius',
@@ -313,6 +361,7 @@ function figmaMock({ fonts = [['Inter', 'Regular'], ['Inter', 'Bold'], ['Poppins
     createText() {
       const node = base('TEXT'); node.ranges = [];
       Object.assign(node, { setRangeFontName(s, e, f) { node.ranges.push(['font', s, e, f]); }, setRangeFontSize(s, e, v) { node.ranges.push(['size', s, e, v]); node.size = v; }, setRangeFills(s, e, v) { node.ranges.push(['fills', s, e, v]); }, setRangeLetterSpacing(s, e, v) { node.ranges.push(['spacing', s, e, v]); }, setRangeParagraphSpacing(s, e, v) { node.ranges.push(['paragraph', s, e, v]); },
+        setRangeTextDecoration(s, e, v) { node.ranges.push(['decoration', s, e, v]); }, setRangeTextCase(s, e, v) { node.ranges.push(['case', s, e, v]); },
         setRangeBoundVariable(s, e, f, v) { node.ranges.push(['bound', s, e, f, v.id]); },
         // A style sets its own size and line height: the letters scale with it.
         async setRangeTextStyleIdAsync(s, e, id) {
@@ -345,10 +394,13 @@ function figmaMock({ fonts = [['Inter', 'Regular'], ['Inter', 'Bold'], ['Poppins
       Object.defineProperty(node, 'width', { set() {}, get() { if (fixed()) return this.fixedWidth; const spacing = i => node.ranges.filter(r => r[0] === 'spacing' && r[1] <= i && i < r[2]).at(-1)?.[3].value ?? 0; return Math.max(...(this.text ?? '').split('\n').reduce((acc, line) => { const from = acc.at; acc.at += line.length + 1; acc.widths.push([...line].reduce((w, _, k) => w + 6 * (node.scale ?? 1) + spacing(from + k), 0)); return acc; }, { at: 0, widths: [] }).widths); } });
       Object.defineProperty(node, 'height', { set() {}, get() { return (fixed() ? wrapped() : (this.text ?? '').split('\n').length) * (this.lineHeight?.value ?? 12); } });
       Object.defineProperty(node, 'relativeTransform', { set(m) { this.transform = m; this.x = m[0][2]; this.y = m[1][2]; } });
+      // The glyphs start 3 below the layer's top.
+      Object.defineProperty(node, 'absoluteRenderBounds', { get() { const p = at(this); return { x: p.x, y: p.y + 3, width: this.width, height: this.height - 3 }; } });
       return node;
     },
     createImage: bytes => ({ hash: 'hash' + bytes.length }),
     group(nodes, parent) { const g = base('GROUP'); parent.appendChild(g); nodes.forEach(n => g.appendChild(n)); return g; },
+    ...Object.fromEntries(['union', 'subtract', 'intersect', 'exclude'].map(op => [op, (nodes, parent) => { const b = Object.assign(base('BOOLEAN_OPERATION'), { booleanOperation: op.toUpperCase() }); parent.appendChild(b); nodes.forEach(n => b.appendChild(n)); return b; }])),
     loadFontAsync: async font => { if (unloaded.includes(font.family)) throw new Error(`Font ${font.family} is not available`); loaded.add(fontKey(font)); },
     listAvailableFontsAsync: async () => fonts.map(([family, style]) => ({ fontName: { family, style } })),
     getLocalTextStylesAsync: async () => textStyles,
@@ -652,7 +704,7 @@ test('a page that fails part way leaves nothing on the canvas', async () => {
   delete globalThis.figma;
 });
 
-test('padding, gaps, radius and border widths take the closest token meant for them, or keep their values when there is none', async () => {
+test('padding, gaps, radius and border widths take the closest token meant for them, or keep their values when there is none; paddings and gaps far past the largest keep theirs', async () => {
   const side = await tokenSide(), { bindNode, emptyStats } = side, loadTokens = tokensWith(side);
   const collections = [{ id: 'c', modes: [{ modeId: 'l', name: 'Light' }], defaultModeId: 'l' }], variable = variableIn('c');
   const shape = (type, props) => ({ type, id: type + JSON.stringify(props), fills: [], strokes: [], width: 100, height: 40, cornerRadius: 0, bound: {}, setBoundVariable(f, v) { this.bound[f] = v.id; }, ...props });
@@ -666,13 +718,18 @@ test('padding, gaps, radius and border widths take the closest token meant for t
   const card = shape('FRAME', { layoutMode: 'VERTICAL', paddingTop: 14, paddingRight: 11, paddingBottom: 0, paddingLeft: 9, itemSpacing: 0, cornerRadius: 7, strokes: [], strokeWeight: 1 });
   const half = shape('RECTANGLE', { height: 30, topLeftRadius: 15, topRightRadius: 0, bottomRightRadius: 0, bottomLeftRadius: 15 });
   const pill = shape('RECTANGLE', { height: 32, cornerRadius: 16 }), outlined = shape('VECTOR', { strokes: [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 }, opacity: 1 }], strokeWeight: 1.5 });
-  for (const node of [card, pill, outlined, half]) await bindNode(node, tokens, stats);
+  const bar = shape('FRAME', { layoutMode: 'HORIZONTAL', primaryAxisAlignItems: 'SPACE_BETWEEN', paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, itemSpacing: 779 });
+  const page = shape('FRAME', { layoutMode: 'HORIZONTAL', paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 40, itemSpacing: 15 });
+  for (const node of [card, pill, outlined, half, bar, page]) await bindNode(node, tokens, stats);
+  assert.deepEqual(bar.bound, {}, 'Members spread to both ends have no gap to bind');
+  assert.deepEqual(page.bound, { itemSpacing: 'space/3' }, 'A padding well past the largest spacing token keeps its value; one a quarter past still takes it');
+  assert.equal(stats.larger, 1);
   assert.deepEqual(card.bound, { topLeftRadius: 'radius/md', topRightRadius: 'radius/md', bottomLeftRadius: 'radius/md', bottomRightRadius: 'radius/md', paddingTop: 'space/3', paddingRight: 'space/3', paddingLeft: 'space/2' },
     'Closest of each kind; no padding stays unbound, and a font size is never a gap');
   assert.equal(pill.bound.topLeftRadius, 'radius/full', 'A pill stays round');
   assert.equal(outlined.bound.strokeWeight, 'border/thin');
   assert.deepEqual(half.bound, { topLeftRadius: 'radius/full', bottomLeftRadius: 'radius/full' }, 'Each corner on its own; square ones stay square');
-  assert.equal(stats.numbers, 1 + 3 + 1 + 1 + 1); assert.deepEqual(stats.kept, { spacing: 0, radius: 0, border: 0 });
+  assert.equal(stats.numbers, 1 + 3 + 1 + 1 + 1 + 1); assert.deepEqual(stats.kept, { spacing: 0, radius: 0, border: 0 });
   // No radius or border tokens: those keep their values, and the summary counts them.
   // A number named for nothing in particular is no radius token, even at the same value.
   globalThis.figma = figmaMock({ collections, variables: [variable('space/2', 'FLOAT', { l: 8 }, ['GAP']), variable('Size/6', 'FLOAT', { l: 6 }), variable('Size/2', 'FLOAT', { l: 2 })] });
@@ -785,7 +842,7 @@ test('the Import screens: choose a file, pick pages and options, import page by 
         window.held = () => send({ type: 'import-page-done', requestId: m.requestId, index: m.index });
       }
       if (m.type === 'import-finish') send({ type: 'import-done', requestId: m.requestId, pages: 1, frames: 2, system: { name: 'Brand library', modes: ['Dark'] },
-        numbers: 4, kept: { spacing: 0, radius: 2, border: 0 }, replaced: [{ from: 'Helvetica', to: 'Inter' }], warnings: { softMasks: 1 } });
+        numbers: 4, kept: { spacing: 0, radius: 2, border: 0 }, larger: 3, replaced: [{ from: 'Helvetica', to: 'Inter' }], warnings: { softMasks: 1 } });
     });</script>`;
   files.set('/import-host.html', Buffer.from(host));
   const ui = await browser.newPage({ viewport: { width: 440, height: 740 } }), errors = [];
@@ -794,10 +851,16 @@ test('the Import screens: choose a file, pick pages and options, import page by 
   const panel = ui.frame({ name: 'plugin' });
   await panel.locator('#imp-run').waitFor();
   assert.equal(await panel.locator('#import-view').isVisible(), true, 'The Import PDF command opens on Import');
-  assert.equal(await panel.locator('#imp-status').textContent(), 'Choose a PDF to import.');
+  assert.equal(await panel.locator('#imp-status').textContent(), 'Choose a file to import.');
+  assert.equal(await panel.locator('#imp-run').textContent(), 'Import');
+  assert.deepEqual(await panel.locator('#imp-formats .badge').allTextContents(), ['PDF', 'AI', 'PSD', 'EPS', 'PNG', 'JPG']);
   await panel.locator('#imp-file').setInputFiles({ name: 'fixture.pdf', mimeType: 'application/pdf', buffer: files.get('/fixture.pdf') });
   await panel.locator('#imp-ready').waitFor();
   assert.equal(await panel.locator('#imp-name').textContent(), 'fixture.pdf');
+  assert.equal(await panel.locator('#imp-badge').textContent(), 'PDF');
+  assert.match(await panel.locator('#imp-meta').textContent(), /^1 page · \d+ KB$/);
+  assert.equal(await panel.locator('#imp-pages-title').textContent(), 'Pages');
+  assert.equal(await panel.locator('#imp-layers-section').isVisible(), false, 'Only Photoshop files list their layers');
   assert.equal(await panel.locator('.thumb').count(), 1);
   await panel.locator('.font-pick input').waitFor();
   assert.equal(await panel.locator('#imp-missing').textContent(), '1 missing');
@@ -833,20 +896,18 @@ test('the Import screens: choose a file, pick pages and options, import page by 
   await systemList.getByText('None').click();
   assert.deepEqual(await boxes.evaluateAll(b => b.map(x => x.checked)), [true, false, false, false], 'None clears every pick');
   assert.equal(await panel.locator('#imp-system-value').textContent(), 'None');
-  assert.equal(await panel.locator('#imp-status').textContent(), '1 page ready. Boxes with text will become auto-layout frames.', 'None still makes auto-layout frames');
+  assert.equal(await panel.locator('#imp-status').isVisible(), false, 'A file ready to import needs no status line');
   await systemList.getByText('None').click();
   assert.equal(await boxes.first().isChecked(), true, 'None stays on until a system is picked');
   await systemList.getByText('Brand library').click();
   assert.deepEqual(await boxes.evaluateAll(b => b.map(x => x.checked)), [false, false, true, false], 'Picking a system turns None off');
   await systemList.getByText('Product UI kit').click(); await systemList.getByText('This file').click();
   assert.equal(await panel.locator('#imp-system-value').textContent(), 'This file, Brand library, Product UI kit', 'Picks show in list order, not click order');
-  assert.equal(await panel.locator('#imp-status').textContent(), '1 page ready. Boxes with text will become auto-layout frames. Spacing, corners and border widths will use tokens from this file, Brand library and Product UI kit. Colors and text stay as in the PDF.');
   await boxes.nth(3).press('Escape');
   assert.equal(await systemList.isVisible(), false, 'Escape closes the list'); assert.equal(await systemButton.evaluate(b => b === document.activeElement), true, 'and returns to the button');
   await systemButton.click(); await systemList.getByText('Product UI kit').click();
   await panel.locator('#imp-name').click();
   assert.equal(await systemList.isVisible(), false, 'Clicking elsewhere closes the list');
-  assert.equal(await panel.locator('#imp-status').textContent(), '1 page ready. Boxes with text will become auto-layout frames. Spacing, corners and border widths will use tokens from this file and Brand library. Colors and text stay as in the PDF.');
   assert.equal(await panel.locator('#imp-run').textContent(), 'Import 1 page');
   await panel.locator('.thumb').click(); assert.equal(await panel.locator('#imp-run').isDisabled(), true); await panel.locator('.thumb').click();
   await panel.locator('#imp-as').selectOption('images');
@@ -869,10 +930,13 @@ test('the Import screens: choose a file, pick pages and options, import page by 
   await panel.locator('#imp-done').waitFor();
   assert.equal(await bar.evaluate(e => e.classList.contains('busy')), false, 'The bar stops once the import ends');
   assert.equal(await panel.locator('#imp-done-title').textContent(), '1 page imported');
+  assert.equal(await panel.locator('#imp-status').textContent(), 'Done. Your file was not changed.');
+  assert.equal(await panel.locator('#imp-run').textContent(), 'Import another file');
   const notes = await panel.locator('#imp-notes').textContent();
   assert.match(notes, /4 spacing, radius and border width values use tokens from Brand library\./);
   assert.match(notes, /Uses Dark mode, which fits this PDF best\./); assert.doesNotMatch(notes, /color/i);
   assert.match(notes, /No corner radius tokens in Brand library, so 2 corner radii kept their values\./);
+  assert.match(notes, /3 paddings and gaps are much larger than any spacing token in Brand library, so they kept their values\./);
   assert.doesNotMatch(notes, /kept the PDF's size/);
   assert.doesNotMatch(notes, /text style/i);
   assert.match(notes, /2 boxes became auto-layout frames\./); assert.match(notes, /Helvetica now uses Inter/); assert.match(notes, /soft edges/);
@@ -880,7 +944,7 @@ test('the Import screens: choose a file, pick pages and options, import page by 
   const sent = await ui.evaluate(() => window.sent);
   const start = sent.find(m => m.type === 'import-start'), pageMsg = sent.find(m => m.type === 'import-page');
   assert.deepEqual(start.options, { arrange: 'row', designSystems: ['file', 'lib'], replacements: { Helvetica: 'Poppins' } });
-  assert.equal(pageMsg.n, 1); assert.ok(pageMsg.page.nodes.length > 3);
+  assert.equal(pageMsg.n, 1); assert.equal(pageMsg.name, 'Page 1'); assert.ok(pageMsg.page.nodes.length > 3);
   const prefs = sent.filter(m => m.type === 'preferences').at(-1).preferences;
   assert.equal(prefs.mode, 'import'); assert.equal(prefs.importAs, 'layers'); assert.deepEqual(prefs.designSystems, ['file', 'lib']); assert.equal(prefs.designSystem, undefined); assert.equal(prefs.variableMode, undefined, 'An old saved mode is dropped'); assert.deepEqual(prefs.replacements, { Helvetica: 'Poppins' });
   await panel.locator('#imp-run').click();
@@ -891,4 +955,367 @@ test('the Import screens: choose a file, pick pages and options, import page by 
   }
   assert.deepEqual(errors, []);
   await ui.close();
+});
+
+test('a Photoshop file reads as layers: text with its font and box, shapes and boxes, pictures, groups, clipping, masks, hidden and adjustment layers', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(url); await tab.addScriptTag({ url: '/psd.js' });
+  const out = await tab.evaluate(async () => {
+    const bytes = new Uint8Array(await (await fetch('/fixture.psd')).arrayBuffer()), doc = Psd.openPsd(bytes, 'Hero banner.psd');
+    const plain = p => JSON.parse(JSON.stringify(p, (k, v) => v instanceof Uint8Array ? v.length : v));
+    return { pages: doc.pages.map(({ n, name, width, height, x, y }) => ({ n, name, width, height, x, y })), shown: Psd.census(doc, [0], false), all: Psd.census(doc, [0], true),
+      fonts: Psd.psdFonts(doc, [0], false), hiddenFonts: Psd.psdFonts(doc, [0], true), page: plain(await Psd.readPsdPage(doc, 1)), hidden: plain(await Psd.readPsdPage(doc, 1, { hidden: true })), image: plain(await Psd.readPsdImage(doc, 1)) };
+  });
+  await tab.close();
+  assert.deepEqual(out.pages, [{ n: 1, name: 'Hero banner', width: 400, height: 300, x: 0, y: 0 }], 'A file without artboards is one page named after the file');
+  assert.deepEqual([out.shown.text, out.shown.shape, out.shown.pixel, out.shown.group, out.shown.adjustment, out.shown.hidden, out.shown.layers], [2, 3, 4, 1, 1, 1, 10]);
+  assert.equal(out.all.layers, 11, 'Including hidden layers counts them too');
+  assert.deepEqual(out.fonts, ['Inter-Bold', 'Roboto-Regular']);
+  const nodes = out.page.nodes, named = name => all(nodes).find(n => n.name === name);
+  assert.equal(out.page.background, null, 'A Photoshop canvas has no background of its own');
+  assert.deepEqual(nodes.map(n => n.name), ['Background', 'Photo', 'Card', 'Clipping mask', 'Title', 'Copy', 'Ring', 'Dots', 'Faded'], 'Bottom layer first; the adjustment layer is left out');
+  assert.deepEqual(out.page.warnings, { adjustments: 1 });
+  const background = named('Background');
+  assert.equal(background.type, 'path', 'A layer of one flat color is a rectangle, not a picture');
+  assert.deepEqual([background.fill.color, background.box.radii], ['#fafafa', [0, 0, 0, 0]]);
+  const photo = named('Photo');
+  assert.deepEqual([photo.type, photo.matrix, photo.opacity, photo.layerOpacity, photo.blend], ['image', [100, 0, 0, -50, 20, 70], 1, 0.8, 'MULTIPLY'], 'The layer’s opacity is the layer’s, not its paint’s');
+  const card = named('Card');
+  assert.deepEqual(card.box.radii, [12, 12, 12, 12], 'A rounded rectangle shape is a box with its corner radius');
+  assert.equal(card.fill.color, '#1e5ac8');
+  assert.deepEqual(card.effects, [{ type: 'DROP_SHADOW', color: '#000000', opacity: 0.5, offset: [0, 4], radius: 8, spread: 0 }], 'A drop shadow lit from above falls straight down');
+  const clip = named('Clipping mask');
+  assert.equal(clip.luminance, false, 'A clipped layer shows only where the layer under it has paint');
+  assert.deepEqual([clip.children[0].children[0].d, clip.children[0].children[0].name, clip.children[0].children[0].effects], [card.d, undefined, undefined], 'The mask is a plain copy of the layer under it');
+  assert.equal(clip.children[1].name, 'Stripe');
+  const title = named('Title'), [segment] = title.segments;
+  assert.deepEqual([segment.text, segment.font, segment.size, segment.fill.color, segment.letterSpacing], ['Sign up', 'Inter-Bold', 20, '#ffffff', 1], 'Tracking is thousandths of the size');
+  assert.deepEqual([title.origin, title.align, title.wrap, title.lineHeight], [[30, 132], 'LEFT', undefined, 24], 'Point text starts on its anchor, with auto leading');
+  const body = named('Body');
+  assert.deepEqual([body.wrap, body.left, body.right, body.align, body.origin], [180, 200, 380, 'CENTER', [200, 251.2]], 'Text in a box wraps at the box’s width');
+  assert.deepEqual(named('Copy').children.map(n => n.name), ['Body'], 'A hidden layer stays out unless asked for');
+  const draft = all(out.hidden.nodes).find(n => n.name === 'Draft note');
+  assert.equal(draft.hidden, true, 'Included hidden layers come in hidden');
+  const ring = named('Ring');
+  assert.deepEqual(ring.parts.map(p => p.op), ['UNION', 'SUBTRACT'], 'A shape cut by another keeps how its parts join');
+  assert.ok(ring.parts.every(p => p.bounds.length === 4 && p.bounds[2] > p.bounds[0]), 'Each part knows where it is drawn');
+  assert.equal(named('Dots').parts, undefined, 'Parts that only add up without touching are one path');
+  assert.equal(named('Faded').type, 'image', 'A layer mask fades the picture itself');
+  assert.equal(out.image.nodes.length, 1); assert.deepEqual(out.image.nodes[0].matrix, [400, 0, 0, -300, 0, 300], 'One image is the flattened file');
+});
+
+test('file kinds are told apart by their first bytes, and a name where two start alike', () => {
+  const bytes = text => new Uint8Array([...text].map(c => c.charCodeAt(0)));
+  assert.equal(detect(bytes('%PDF-1.7\n'), 'a.pdf'), 'pdf');
+  assert.equal(detect(bytes('%PDF-1.6\n'), 'Campaign.AI'), 'ai', 'An Illustrator file is a PDF inside');
+  assert.equal(detect(bytes('8BPS\x00\x01'), 'x.psd'), 'psd');
+  assert.equal(detect(bytes('8BPS\x00\x02'), 'x.psb'), 'psd', 'A large-document Photoshop file too');
+  assert.equal(detect(bytes('%!PS-Adobe-3.0 EPSF-3.0\n'), 'logo.eps'), 'eps');
+  assert.equal(detect(new Uint8Array([0xc5, 0xd0, 0xd3, 0xc6, 0, 0]), 'logo.eps'), 'eps', 'An EPS with a preview picture');
+  assert.equal(detect(bytes('%!PS-Adobe-3.0\n'), 'old.ai'), 'ai-postscript', 'An Illustrator file with no PDF inside');
+  assert.equal(detect(new Uint8Array([0x06, 0x06, 0xed, 0xf5, 0xd8, 0x1d, 0x46, 0xe5, 0xbd, 0x31, 0xef, 0xe7, 0xfe, 0x74, 0xb7, 0x1d]), 'Brochure.indd'), 'indesign');
+  assert.equal(detect(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), 'photo.png'), 'png');
+  assert.equal(detect(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), 'photo.jpg'), 'jpg');
+  assert.equal(detect(bytes('GIF89a'), 'photo.gif'), 'image', 'Other pictures aren’t read');
+  assert.equal(detect(bytes('hello'), 'notes.txt'), 'unknown');
+});
+
+// A plugin window whose Figma answers at once.
+async function importPanel(src = '/ui.html') {
+  const host = `<!doctype html><iframe name="plugin" id="plugin" src="${src}" style="width:440px;height:740px;border:0"></iframe><script>
+    window.sent = [];
+    const send = m => document.getElementById('plugin').contentWindow.postMessage({ pluginMessage: m }, '*');
+    window.addEventListener('message', e => { const m = e.data.pluginMessage; if (!m) return; window.sent.push(m);
+      if (m.type === 'ready') { send({ type: 'preferences', preferences: { preset: 'balanced', filename: 'x.pdf' } }); send({ type: 'command', mode: 'import' }); send({ type: 'selection', frames: [], ignored: 0 }); }
+      if (m.type === 'import-fonts') send({ type: 'import-fonts', fonts: m.names.map(name => ({ name, found: name === 'Inter-Bold' ? { family: 'Inter', style: 'Bold' } : null })), families: ['Inter', 'Roboto'] });
+      if (m.type === 'design-systems') send({ type: 'design-systems', systems: [{ id: 'file', name: 'This file' }] });
+      if (m.type === 'import-start') send({ type: 'import-ready', requestId: m.requestId });
+      if (m.type === 'import-page') send({ type: 'import-page-done', requestId: m.requestId, index: m.index });
+      if (m.type === 'import-finish') send({ type: 'import-done', requestId: m.requestId, pages: window.sent.filter(s => s.type === 'import-page').length, frames: 0, system: null, numbers: 0, kept: {}, replaced: [], warnings: { adjustments: 1 } });
+    });</script>`;
+  files.set('/kinds-host.html', Buffer.from(host));
+  const ui = await browser.newPage({ viewport: { width: 440, height: 740 } }), errors = [];
+  ui.on('pageerror', e => errors.push(e.message));
+  await ui.goto(url + '/kinds-host.html');
+  const panel = ui.frame({ name: 'plugin' });
+  await panel.locator('#imp-run').waitFor();
+  return { ui, panel, errors };
+}
+
+test('a Photoshop file shows what its layers become, can bring its hidden layers, and imports as one frame named after it', async () => {
+  const { ui, panel, errors } = await importPanel();
+  await panel.locator('#imp-file').setInputFiles({ name: 'Hero banner.psd', mimeType: 'image/vnd.adobe.photoshop', buffer: files.get('/fixture.psd') });
+  await panel.locator('#imp-ready').waitFor();
+  assert.equal(await panel.locator('#imp-badge').textContent(), 'PSD');
+  assert.match(await panel.locator('#imp-meta').textContent(), /^Photoshop · 400 × 300 · 10 layers · \d+ KB$/);
+  assert.equal(await panel.locator('#imp-pages-section').isVisible(), false, 'One design has no pages to pick');
+  assert.equal(await panel.locator('#imp-preview-section').isVisible(), true, 'It shows a preview instead');
+  await panel.locator('#imp-preview[src^="data:image/png"]').waitFor();
+  assert.deepEqual((await panel.locator('#imp-layers .layer-row').allTextContents()), ['2 text layersEditable text', '3 shape layersVectors', '4 pixel layersImages', '1 groupGroups', '1 adjustment layerLeft out']);
+  assert.equal(await panel.locator('#imp-hidden-label').textContent(), 'Include 1 hidden layer');
+  assert.equal(await panel.locator('#imp-run').textContent(), 'Import 10 layers');
+  assert.equal(await panel.locator('#imp-status').textContent(), '10 layers ready. Adjustment layers are left out.');
+  assert.equal(await panel.locator('#imp-arrange-cell').isVisible(), false, 'One design has nothing to arrange');
+  assert.equal(await panel.locator('#imp-as-images').textContent(), 'One image');
+  await panel.locator('.font-pick input').waitFor();
+  assert.equal(await panel.locator('#imp-missing').textContent(), '1 missing', 'Roboto-Regular is not in this Figma');
+  await panel.locator('#imp-hidden').check();
+  assert.equal(await panel.locator('#imp-run').textContent(), 'Import 11 layers');
+  await panel.locator('#imp-run').click();
+  await panel.locator('#imp-done').waitFor();
+  assert.equal(await panel.locator('#imp-done-title').textContent(), '11 layers imported');
+  assert.match(await panel.locator('#imp-notes').textContent(), /Adjustment layers were left out/);
+  const sent = await ui.evaluate(() => window.sent), pageMsg = sent.find(m => m.type === 'import-page');
+  assert.equal(pageMsg.name, 'Hero banner', 'The frame is named after the file');
+  assert.ok(all(pageMsg.page.nodes).some(n => n.name === 'Draft note' && n.hidden), 'The hidden layer came along, hidden');
+  assert.deepEqual(errors, []);
+  await ui.close();
+});
+
+test('an Illustrator file imports its artboards; InDesign, pictures and AI files without a PDF copy each say what to do', async () => {
+  const { ui, panel, errors } = await importPanel();
+  const title = panel.locator('#imp-drop-title'), help = panel.locator('#imp-drop-help');
+  await panel.locator('#imp-file').setInputFiles({ name: 'Campaign.ai', mimeType: 'application/postscript', buffer: files.get('/fixture.pdf') });
+  await panel.locator('#imp-ready').waitFor();
+  assert.equal(await panel.locator('#imp-badge').textContent(), 'AI');
+  assert.match(await panel.locator('#imp-meta').textContent(), /^Illustrator · 1 artboard · \d+ KB$/);
+  assert.equal(await panel.locator('#imp-pages-title').textContent(), 'Artboards');
+  assert.equal(await panel.locator('#imp-arrange-label').textContent(), 'Arrange artboards');
+  assert.equal(await panel.locator('#imp-run').textContent(), 'Import 1 artboard');
+  await panel.locator('#imp-run').click(); await panel.locator('#imp-done').waitFor();
+  assert.equal(await panel.locator('#imp-done-title').textContent(), '1 artboard imported');
+  assert.equal((await ui.evaluate(() => window.sent)).find(m => m.type === 'import-page').name, 'Artboard 1');
+  await panel.locator('#imp-run').click();
+
+  const noPdf = await PDFDocument.create(), font = await noPdf.embedFont(StandardFonts.Helvetica);
+  noPdf.addPage([600, 400]).drawText('This is an Adobe Illustrator File that was saved without PDF Content.', { x: 20, y: 300, size: 10, font });
+  const cases = [
+    ['Old.ai', Buffer.from(await noPdf.save()), 'This Illustrator file has no PDF copy inside', /Create PDF Compatible File/],
+    ['Brochure.indd', Buffer.from([0x06, 0x06, 0xed, 0xf5, 0xd8, 0x1d, 0x46, 0xe5, 0xbd, 0x31, 0xef, 0xe7, 0xfe, 0x74, 0xb7, 0x1d, 0, 0]), 'InDesign files can’t be read here', /Export, then Adobe PDF/],
+    ['photo.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), 'This picture can’t be read', /^Try saving it again as PNG or JPG\./],
+    ['photo.gif', Buffer.from('GIF89a\x01\x00\x01\x00'), 'DH Forge can’t open this kind of file', /^Choose a PDF, AI, PSD, EPS, PNG or JPG file\.$/],
+    ['Broken.eps', Buffer.from('%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\nfoo bar\n'), 'This EPS file can’t be converted', /\/undefined in foo/],
+  ];
+  for (const [name, buffer, expected, advice] of cases) {
+    await panel.locator('#imp-file').setInputFiles({ name, mimeType: 'application/octet-stream', buffer });
+    await title.filter({ hasText: expected }).waitFor();
+    assert.match(await help.textContent(), advice, name);
+    assert.equal(await panel.locator('#imp-formats').isVisible(), false, 'The format badges make way for the message');
+    assert.equal(await panel.locator('#imp-drop-button').textContent(), 'Choose another file');
+    assert.equal(await panel.locator('#imp-status').textContent(), expected + '.');
+  }
+  assert.deepEqual(errors, []);
+  await ui.close();
+});
+
+// Illustrator's own copy of a document, as an EPS carries it after the
+// PostScript: compressed, in ASCII85, in comment lines.
+function ascii85(buffer) {
+  let out = '';
+  for (let i = 0; i < buffer.length; i += 4) {
+    const chunk = [...buffer.subarray(i, i + 4)], n = chunk.length;
+    while (chunk.length < 4) chunk.push(0);
+    let v = ((chunk[0] << 24) | (chunk[1] << 16) | (chunk[2] << 8) | chunk[3]) >>> 0;
+    if (v === 0 && n === 4) { out += 'z'; continue; }
+    const digits = [];
+    for (let j = 0; j < 5; j++) { digits.unshift(String.fromCharCode(33 + (v % 85))); v = Math.floor(v / 85); }
+    out += digits.slice(0, n + 1).join('');
+  }
+  return out + '~>';
+}
+function nativeCopy(native, { zlib = false } = {}) {
+  const packed = zlib ? deflateSync(Buffer.from(native)) : zstdCompressSync(Buffer.from(native));
+  return `%AI9_PrivateDataBegin\n%!PS-Adobe-3.0 EPSF-3.0\n%AI5_FileFormat 14.0\n${zlib ? '%AI12_CompressedData' : '%AI24_DataStream'}\n${ascii85(packed).match(/.{1,100}/g).map(l => '%' + l).join('\n')}\n%AI9_PrivateDataEnd\n`;
+}
+// The violet of an RGB document, as Illustrator writes it in an EPS's CMYK and
+// in its own copy, and a grey of the document's tinted at 20%.
+const NATIVE = '0 O\r0.915281891822815 1 0.051850154995918 0.034302283078432 0.243137254901961 0.03921568627451 0.56078431372549 Xa\r'
+  + '0.12845 0.175418 0 0 0.242009282112122 0.040609933435917 0.567925333976746 (R=68 G=8 B=151) 0.8 1 XK\r';
+
+// An EPS with a preview picture in front of its PostScript, as Illustrator
+// saves it: colors in CMYK, its own copy of the document after the drawing,
+// and a font whose one-storey a and raised 2 have names of their own.
+function epsFixture() {
+  const ps = Buffer.from(`%!PS-Adobe-3.0 EPSF-3.0
+%%Creator: Adobe Illustrator(R) 28.0
+%%BoundingBox: 10 20 210 120
+%%EndComments
+.915282 1 .0518502 .0343023 setcmykcolor 10 20 100 100 rectfill
+.678248 .611475 .600397 .485298 setcmykcolor 110 20 100 100 rectfill
+.12845 .175418 0 0 setcmykcolor 110 20 100 10 rectfill
+/Helvetica findfont dup length dict begin
+  { 1 index /FID ne { def } { pop pop } ifelse } forall
+  /CharStrings CharStrings dup length 2 add dict copy def
+  CharStrings /a.alt CharStrings /a get put
+  CharStrings /two.numerator CharStrings /two get put
+  /Encoding Encoding 256 array copy def
+  Encoding 127 /a.alt put Encoding 33 /two.numerator put
+  /FontName /AltHelvetica def currentdict /UniqueID undef currentdict /XUID undef
+  currentdict
+end /AltHelvetica exch definefont pop
+1 setgray /Helvetica findfont 18 scalefont setfont 30 80 moveto (Hello EPS) show
+/AltHelvetica findfont 18 scalefont setfont 30 50 moveto (Gr\\177phs in m!) show
+showpage
+%%EOF
+${nativeCopy(NATIVE)}`);
+  const preview = Buffer.from('TIFF preview'), head = Buffer.alloc(30);
+  head.writeUInt32BE(0xc5d0d3c6, 0); head.writeUInt32LE(30, 4); head.writeUInt32LE(ps.length, 8); head.writeUInt32LE(30 + ps.length, 20); head.writeUInt32LE(preview.length, 24); head.writeUInt16LE(0xffff, 28);
+  return Buffer.concat([head, ps, preview]);
+}
+
+// Illustrator's document settings list each artboard, a value before its key:
+// two corners, in the copy's coordinates, and a name. Here the artwork spans
+// 100 to 400 across and -50 to 50 up. Its layer has a red line 2 wide, from
+// 120, 25 to 180, 23.
+const artboards = boards => '%%HiResBoundingBox: 100 -50 400 50\r%_/Array :\r' + boards.map(([name, [x0, y0], [x1, y1]]) =>
+  `%_/Dictionary :\r%_${x0} ${y0} /RealPointRelToROrigin\r%_ (PositionPoint1) ,\r%_(${name}) /UnicodeString (Name) ,\r%_0 /Int (DisplayMark) ,\r%_${x1} ${y1} /RealPointRelToROrigin\r%_ (PositionPoint2) ,\r%_/FillStyle : 0 1 0 0 0 Xy\r%_/Def ;\r%_ (EachArtboardColor) ,\r%_; ,\r`).join('') + '%_; (ArtboardArray) ,\r'
+  + '%AI5_BeginLayer\r1 1 1 1 0 0 1 3 79 79 255 0 50 0 Lb\r(Layer 1) Ln\r0 J 0 j 2 w 10 M []0 d\r0 0.99 1 0 1 0 0 XA\r120 25 m\r180 23 L\rS\r%_/ArtDictionary :\r%_; \r0 0.99 1 0 1 0 0 Xa\r150 0 m\r160 0 L\rf\r%AI5_EndLayer--\r';
+
+test('Illustrator’s own copy puts an EPS’s colors back to RGB, from Illustrator 2020 on and before, and says where its artboards are; other EPS files pass through', async () => {
+  const { fromIllustrator } = await import('../src/import/eps-illustrator.js');
+  const eps = (native, box = '0 0 300 100') => Buffer.from(`%!PS-Adobe-3.0 EPSF-3.0\n%%HiResBoundingBox: ${box}\n%%EndComments\n%%EndProlog\n.915282 1 .0518502 .0343023 cmyk\n0 0 1 0 setcmykcolor\n${native}`);
+  for (const zlib of [false, true]) {
+    const out = Buffer.from((await fromIllustrator(eps(nativeCopy(NATIVE, { zlib })))).eps).toString('latin1');
+    assert.match(out, /\n0\.243137 0\.039216 0\.560784 setrgbcolor\n/, zlib ? 'zlib' : 'Zstandard');
+    assert.match(out, /\n0 0 1 0 setcmykcolor\n/, 'A color with no pair stays CMYK');
+  }
+  const plain = eps('');
+  assert.deepEqual(await fromIllustrator(plain), { eps: plain, artboards: [] }, 'An EPS without Illustrator’s copy is left as it is');
+  const boards = artboards([['Logo', [100, 50], [200, -50]], ['Icon \\(dark\\) \\303\\251', [300, 50], [400, -50]]]), both = eps(nativeCopy(boards));
+  const read = await fromIllustrator(both);
+  assert.equal(read.eps, both);
+  assert.deepEqual(read.artboards.map(({ name, box }) => ({ name, box })), [{ name: 'Logo', box: [0, 0, 100, 100] }, { name: 'Icon (dark) é', box: [200, 0, 300, 100] }],
+    'Each artboard is placed where the artwork sits in the EPS');
+  assert.deepEqual(read.artboards.map(a => a.strokes), [[{ draw: [0, 20, 25, 1, 80, 27], width: 2, cap: 0, join: 0, miter: 10, dash: [], color: [1, 0, 0] }], []],
+    'The stroked line is on the first artboard, from its top left; the filled one isn’t a stroke');
+  assert.deepEqual((await fromIllustrator(eps(nativeCopy(boards), '0 0 100 100'))).artboards, [], 'An EPS saved with Use Artboards is its artboard already');
+});
+
+test('an Illustrator EPS becomes a page for each artboard, named after it and holding only its own layers, its outlined strokes lines again', async () => {
+  const { ui, panel, errors } = await importPanel();
+  // The red line is drawn as its outline, as Illustrator's Medium Resolution
+  // flattener saves it; a red triangle drawn after it joins it in one layer.
+  const ps = `%!PS-Adobe-3.0 EPSF-3.0
+%%Creator: Adobe Illustrator(R) 28.0
+%%BoundingBox: 0 0 300 100
+%%HiResBoundingBox: 0 0 300 100
+%%EndComments
+1 0 0 setrgbcolor 10 10 80 60 rectfill
+19.967 74.001 moveto 79.967 72.001 lineto 80.033 73.999 lineto 20.033 75.999 lineto closepath fill
+10 80 moveto 30 80 lineto 20 95 lineto closepath fill
+0 0 1 setrgbcolor 220 20 60 70 rectfill
+showpage
+%%EOF
+${nativeCopy(artboards([['Logo', [100, 50], [200, -50]], ['Icon', [300, 50], [400, -50]]]))}`;
+  await panel.locator('#imp-file').setInputFiles({ name: 'Brand.eps', mimeType: 'application/postscript', buffer: Buffer.from(ps) });
+  await panel.locator('#imp-ready').waitFor({ timeout: 30000 });
+  assert.match(await panel.locator('#imp-meta').textContent(), /^2 pages · \d+ KB$/);
+  assert.equal(await panel.locator('#imp-run').textContent(), 'Import 2 pages');
+  await panel.locator('#imp-run').click(); await panel.locator('#imp-done').waitFor();
+  assert.equal(await panel.locator('#imp-done-title').textContent(), '2 pages imported');
+  const pages = (await ui.evaluate(() => window.sent)).filter(m => m.type === 'import-page');
+  assert.deepEqual(pages.map(m => [m.name, m.page.width, m.page.height]), [['Logo', 100, 100], ['Icon', 100, 100]], 'Each page is its artboard, not the whole artwork');
+  assert.deepEqual(pages.map(m => all(m.page.nodes).filter(n => n.type === 'path').map(n => n.stroke ? [n.d, n.stroke.color, n.strokeWeight, n.cap] : [n.fill.color, n.bounds.map(v => Math.round(v * 100) / 100)])),
+    [[['#ff0000', [10, 30, 90, 90]], ['M 20 25 L 80 27', '#ff0000', 2, 'NONE'], ['#ff0000', [10, 5, 30, 20]]], [['#0000ff', [20, 10, 80, 80]]]],
+    'Each page holds only the layers on its artboard, where they sit on it; the outlined line is a line 2 wide again, and the triangle stays filled');
+  assert.deepEqual(errors, []);
+  await ui.close();
+});
+
+for (const [where, src] of [['in a worker', '/ui.html'], ['in the window when workers are blocked', '/blocked-ui.html']]) {
+  test(`an EPS becomes a PDF ${where} and imports as one page named after the file, its text editable`, async () => {
+    const { ui, panel, errors } = await importPanel(src);
+    await panel.locator('#imp-file').setInputFiles({ name: 'Logo_final.eps', mimeType: 'application/postscript', buffer: epsFixture() });
+    await panel.locator('#imp-ready').waitFor({ timeout: 30000 });
+    assert.equal(await panel.locator('#imp-badge').textContent(), 'EPS');
+    assert.match(await panel.locator('#imp-meta').textContent(), /^1 page · \d+ KB$/);
+    assert.equal(await panel.locator('#imp-run').textContent(), 'Import 1 page');
+    await panel.locator('#imp-thumbs .thumb img').waitFor();
+    await panel.locator('#imp-run').click(); await panel.locator('#imp-done').waitFor();
+    assert.equal(await panel.locator('#imp-done-title').textContent(), '1 page imported');
+    const pageMsg = (await ui.evaluate(() => window.sent)).find(m => m.type === 'import-page'), nodes = all(pageMsg.page.nodes);
+    assert.equal(pageMsg.name, 'Logo_final', 'The frame is named after the file');
+    assert.deepEqual([pageMsg.page.width, pageMsg.page.height], [200, 100], 'The page is the EPS’s bounding box');
+    assert.deepEqual(nodes.filter(n => n.type === 'text').map(n => n.segments.map(s => s.text).join('').trim()), ['Hello EPS\nGraphs in m²'], 'Letters drawn with alternate glyphs keep their letters');
+    const fills = nodes.map(n => n.fill?.color).filter(Boolean);
+    assert.ok(fills.includes('#3e0a8f'), `A violet CMYK can't print comes back as the document's RGB, from Illustrator's own copy: ${fills}`);
+    assert.ok(fills.includes('#d8cee9'), `A tinted swatch comes back tinted: ${fills}`);
+    assert.ok(fills.includes('#3e3e3e'), `A CMYK color with no RGB in the copy turns back through SWOP: ${fills}`);
+    assert.deepEqual(errors, []);
+    await ui.close();
+  });
+}
+
+test('the plugin’s Ghostscript does without its less common standard fonts: text in one, or in a font it stands for, is drawn with a stand-in under its own name', async () => {
+  const html = await readFile('dist/ui.html', 'utf8'), tag = '<script type="application/gzip" id="ghostscript">', from = html.indexOf(tag) + tag.length;
+  const wasm = await unpack(html.slice(from, html.indexOf('</script>', from)).trim()), program = Buffer.from(wasm).toString('latin1');
+  for (const name of LEFT_OUT) assert.ok(!program.includes(`${name}\0`) && program.includes(`~${name.slice(1)}\0`), `${name} is left out`);
+  // Ghostscript picks Helvetica Narrow for a narrow font it lacks, Palatino for Garamond.
+  const fonts = ['Palatino-Roman', 'Helvetica-Narrow-Bold', 'Bookman-Light', 'NewCenturySchlbk-Italic', 'AvantGarde-Demi', 'ZapfChancery-MediumItalic', 'Futura-Condensed', 'Garamond', 'Helvetica', 'Times-Roman'];
+  const eps = `%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 300 ${20 * fonts.length + 20}\n%%EndComments\n`
+    + fonts.map((font, i) => `/${font} findfont 12 scalefont setfont 10 ${20 + 20 * i} moveto (${font}) show\n`).join('') + 'showpage\n';
+  const doc = await PDFDocument.load(await epsToPdf(wasm, new Uint8Array(Buffer.from(eps))));
+  const names = [...doc.context.enumerateIndirectObjects()].map(([, o]) => o).filter(o => o instanceof PDFDict && o.get(PDFName.of('Type')) === PDFName.of('Font'))
+    .map(o => o.get(PDFName.of('BaseFont')).decodeText().replace(/^[A-Z]{6}\+/, ''));
+  assert.deepEqual(names.sort(), [...fonts].sort());
+});
+
+test('a layered file’s layers keep their names, visibility, opacity, shadows and outlines; text in a box wraps; a cut shape is a boolean group', async () => {
+  const { buildPage, emptyStats } = await figmaSide();
+  globalThis.figma = figmaMock();
+  const solid = color => ({ type: 'SOLID', color, opacity: 1 });
+  const page = { width: 400, height: 400, background: null, images: {}, warnings: {}, nodes: [
+    { type: 'path', name: 'Ring', d: 'M 250 20 L 330 20 L 330 80 L 250 80 Z M 270 40 L 310 40 L 310 60 L 270 60 Z', bounds: [250, 20, 330, 80], rule: 'NONZERO', fill: solid('#00a050'), stroke: null, blend: 'NORMAL',
+      parts: [{ d: 'M 250 20 L 330 20 L 330 80 L 250 80 Z', rule: 'NONZERO', op: 'UNION', bounds: [250, 20, 330, 80] }, { d: 'M 270 40 L 310 40 L 310 60 L 270 60 Z', rule: 'NONZERO', op: 'SUBTRACT', bounds: [270, 40, 310, 60] }] },
+    { type: 'path', name: 'Card', d: 'M 20 100 L 220 100 L 220 160 L 20 160 Z', bounds: [20, 100, 220, 160], rule: 'NONZERO', fill: solid('#1e5ac8'), stroke: solid('#000000'), strokeWeight: 2, align: 'INSIDE', miter: 100, blend: 'NORMAL', box: { radii: [12, 12, 12, 12] },
+      layerOpacity: 0.5, effects: [{ type: 'DROP_SHADOW', color: '#000000', opacity: 0.5, offset: [0, 4], radius: 8, spread: 2 }] },
+    { type: 'path', name: 'Rectangle 5 copy', d: 'M 0 340 L 400 340 L 400 370 L 0 370 Z', bounds: [0, 340, 400, 370], rule: 'NONZERO', fill: solid('#1e1e1e'), stroke: null, blend: 'NORMAL', box: { radii: [0, 0, 0, 0] } },
+    { type: 'text', name: 'Notice', segments: [{ text: '© 2021', font: 'Roboto-Regular', size: 12, fill: solid('#ffffff'), stroke: null, letterSpacing: 0 }], align: 'LEFT', angle: 0, origin: [40, 360], left: 40, right: 40, lineHeight: null, size: 12, ascent: 0.8, descent: -0.2 },
+    { type: 'text', name: 'Link', segments: [{ text: 'example.com', font: 'Roboto-Regular', size: 12, fill: solid('#ffffff'), stroke: null, letterSpacing: 0 }], align: 'LEFT', angle: 0, origin: [290, 360], left: 290, right: 290, lineHeight: null, size: 12, ascent: 0.8, descent: -0.2 },
+    { type: 'text', name: 'Body', segments: [{ text: 'Some longer body text that wraps', font: 'Roboto-Regular', size: 14, fill: solid('#141414'), stroke: null, letterSpacing: 0, underline: true }], align: 'JUSTIFIED', angle: 0,
+      origin: [200, 251.2], left: 200, right: 380, wrap: 180, lineHeight: 16.8, size: 14, ascent: 0.8, descent: -0.2, ink: [201, 243, 379, 280],
+      outline: { paint: solid('#ffffff'), weight: 3, align: 'OUTSIDE' } },
+    { type: 'text', name: 'Draft', hidden: true, segments: [{ text: 'Draft', font: 'Roboto-Regular', size: 16, fill: solid('#000000'), stroke: null, letterSpacing: 0, caps: true }], align: 'LEFT', angle: 0, origin: [20, 216], left: 20, right: 20, lineHeight: null, size: 16, ascent: 0.8, descent: -0.2 },
+  ] };
+  const frame = await buildPage(page, 'Hero banner', { x: 0, y: 0 }, { fonts: new Map([['Roboto-Regular', { family: 'Inter', style: 'Regular' }]]), system: null, stats: emptyStats() });
+  assert.equal(frame.name, 'Hero banner'); assert.deepEqual(frame.fills, [], 'A canvas with no background stays clear');
+  const made = figma.made.filter(n => !n.removed), byName = name => made.find(n => n.name === name);
+  const ring = byName('Ring');
+  assert.equal(ring.type, 'BOOLEAN_OPERATION'); assert.equal(ring.booleanOperation, 'SUBTRACT'); assert.equal(ring.children.length, 2);
+  assert.ok(ring.children.every(c => c.fills.length === 1 && !c.strokes.length), 'Each part is filled, with no stroke: Figma combines an unfilled part by its stroke');
+  assert.deepEqual(ring.children.map(c => [c.x, c.y, c.vectorPaths[0].data.split(' ').slice(0, 3).join(' ')]), [[250, 20, 'M 0 0'], [270, 40, 'M 0 0']], 'Each part sits where its own path starts');
+  assert.equal(ring.fills[0].color.g.toFixed(3), (160 / 255).toFixed(3), 'The boolean group carries the paint');
+  const card = byName('Card');
+  assert.deepEqual([card.type, card.cornerRadius, card.opacity, card.strokeAlign, card.strokeMiterLimit], ['RECTANGLE', 12, 0.5, 'INSIDE', 16], 'Photoshop’s miter limit of 100 fits Figma’s 16');
+  assert.deepEqual(card.effects.map(e => [e.type, e.offset, e.radius, e.spread, e.color.a]), [['DROP_SHADOW', { x: 0, y: 4 }, 8, 2, 0.5]]);
+  const body = byName('Body');
+  assert.deepEqual([body.autoResize, body.fixedWidth, body.x, body.textAlignHorizontal], ['HEIGHT', 180, 200, 'JUSTIFIED'], 'Text in a box keeps the box’s width and wraps in it');
+  assert.ok(body.ranges.some(r => r[0] === 'decoration' && r[3] === 'UNDERLINE'));
+  assert.deepEqual([body.strokes[0].color, body.strokeWeight, body.strokeAlign], [{ r: 1, g: 1, b: 1 }, 3, 'OUTSIDE'], 'A stroke effect is an outline');
+  assert.equal(body.y, 243 - 3, 'The text moves until its glyphs start where they were drawn');
+  const draft = byName('Draft');
+  assert.equal(draft.visible, false); assert.ok(draft.ranges.some(r => r[0] === 'case' && r[3] === 'UPPER'));
+  const bar = byName('Rectangle 5 copy');
+  assert.deepEqual([bar.type, bar.layoutMode, bar.primaryAxisAlignItems, bar.children.map(c => c.name)], ['FRAME', 'HORIZONTAL', 'SPACE_BETWEEN', ['Notice', 'Link']], 'A named box keeps its name, and members at both ends stay at the ends');
+  assert.equal(bar.paddingLeft, bar.paddingRight);
+  delete globalThis.figma;
+});
+
+test('a picture’s pixels per point come from its file, and lines read again replace what was first read there', () => {
+  const chunk = (type, data) => { const out = Buffer.alloc(12 + data.length); out.writeUInt32BE(data.length, 0); out.write(type, 4, 'latin1'); data.copy(out, 8); return out; };
+  const phys = ppm => { const d = Buffer.alloc(9); d.writeUInt32BE(ppm, 0); d.writeUInt32BE(ppm, 4); d[8] = 1; return d; };
+  const png = ppm => new Uint8Array(Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', Buffer.alloc(13)), ...(ppm ? [chunk('pHYs', phys(ppm))] : []), chunk('IDAT', Buffer.alloc(2))]));
+  assert.equal(pixelScale(png(5669)), 2, 'A Retina screenshot: 144 dpi');
+  assert.equal(pixelScale(png(2835)), 1, '72 dpi');
+  assert.equal(pixelScale(png(0)), 1, 'No resolution: one pixel a point');
+  const jfif = (units, dpi) => { const b = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, units, 0, 0, 0, 0, 0, 0, 0xff, 0xda]); b.writeUInt16BE(dpi, 14); b.writeUInt16BE(dpi, 16); return new Uint8Array(b); };
+  assert.equal(pixelScale(jfif(1, 72)), 1);
+  assert.equal(pixelScale(jfif(1, 216)), 3);
+  assert.equal(pixelScale(jfif(2, 57)), 2, 'Dots per centimetre');
+  const word = (text, x, pass = 0) => ({ text, box: [x, 10, x + 20, 20], pass, confidence: 90, letters: [] });
+  const first = [word('Glemway®', 0), word('m', 40), word('2108)', 80), word('Elsewhere', 300)];
+  const again = [[0, 5, 120, 25]];
+  const out = reread(first, again, [word('Glemway®', 0), word('mg', 40), word('(n=2108)', 70)]);
+  assert.deepEqual(out.map(w => w.text), ['Elsewhere', 'Glemway®', 'mg', '(n=2108)']);
+  assert.equal(reread(first, again, [word('Gl', 0)]), first, 'A worse reading changes nothing');
 });
