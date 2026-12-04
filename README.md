@@ -3,7 +3,7 @@
 Figma plugin with two tools:
 
 - **Compress PDF** exports selected frames, components, and instances to a smaller PDF while preserving vector text and artwork.
-- **Import PDF** brings PDF pages into Figma as editable layers, with text, vectors, images, and masks, and can bind spacing, corners, and border widths to your design system's tokens.
+- **Import** brings PDF, Illustrator (AI), Photoshop (PSD), EPS, PNG, and JPG files into Figma as editable layers, with text, vectors, images, and masks, and can bind spacing, corners, and border widths to your design system's tokens.
 
 Everything runs on your computer. The plugin has no network access, and files are never uploaded.
 
@@ -19,7 +19,7 @@ Keep `manifest.json` and the `dist` folder together. If you move the folder, rei
 
 ## Compress PDF
 
-Run **DH Forge** and choose **Compress PDF**. Select frames, components, or component instances, set their order, choose compression, and export.
+Run **DH Forge** and choose **Compress PDF**. Select frames, components, or component instances, set their order and image settings, and export.
 
 - **Output:** one PDF file with a separate page for each selected frame, component, or instance, in the listed order.
 - **Image settings:** image resolution (72–600 DPI, 144 by default) and image quality (40–100%, 82 by default). Image resolution is measured at the largest use of each shared image.
@@ -29,9 +29,20 @@ Run **DH Forge** and choose **Compress PDF**. Select frames, components, or comp
 - **Long pages:** each selected item uses native PDF export without an arbitrary pixel-height limit. Frames retain their original size, vector artwork, and listed order.
 - **Large selections:** the plugin compresses native exports in batches and joins them into one PDF. The combined native exports can exceed 200 MiB. The limits are 300 frames, 200 MiB for any individual native frame, and 256 MiB for the compressed output. Figma must be able to export each frame.
 
-## Import PDF
+## Import
 
-Run **DH Forge** and choose **Import PDF**. Drop a PDF or choose one, pick the pages, and import. Each page becomes a frame named after its page number, placed beside your view.
+Run **DH Forge** and choose **Import**. Drop a file or choose one, pick the pages or artboards, and import. Each page or artboard becomes a frame placed beside your view.
+
+| File | How it imports |
+| --- | --- |
+| **PDF** | Each page becomes a frame named after its page number. |
+| **Illustrator (AI)** | Read through the PDF copy Illustrator saves inside the file, one frame per artboard. A file saved without **Create PDF Compatible File** can't be read; the plugin says how to save it again. |
+| **EPS** | Turned into a PDF on your computer by a bundled copy of Ghostscript, then imported like one. Illustrator's RGB colors and artboards are kept, and lines saved as outlines become lines again. |
+| **Photoshop (PSD, PSB)** | Layers become Figma layers: text layers as editable text, shape layers as vectors, pixel layers as images, with groups, masks, and the layer effects Figma has. Each artboard becomes a frame. Smart objects become images, adjustment layers are left out, and hidden layers are included only if you ask. |
+| **PNG, JPG** | Read as a design, see below. |
+| **InDesign** | Export a PDF from InDesign first (**File › Export › Adobe PDF (Print)**). |
+
+The details below apply to every format.
 
 - **Editable layers:** text, shapes, gradients, and images become Figma layers. Each block of text becomes one text layer, with its line spacing, alignment, paragraph spacing, and superscripts such as m² kept. Illustrator PDFs are the main target.
 - **Fonts:** text uses your fonts in Figma. For a missing font, pick a replacement; weight and italic carry over, and the summary lists every replacement.
@@ -44,9 +55,20 @@ Run **DH Forge** and choose **Import PDF**. Drop a PDF or choose one, pick the p
   - **Modes:** for each variable collection with modes, such as Light and Dark, the plugin picks the mode in which most of the page's corner radii and border widths are found exactly, or the default mode on a tie. It sets that mode on the imported page, so the page shows the values it was matched against.
   - When two systems match exactly, the one higher in the list wins.
   - Reading library variables uses Figma's team library permission.
-- **Images:** import as **Images** to place each page as one picture that looks exactly like the PDF.
+- **Images:** import as **Images** to place each page or artboard as one picture that looks exactly like the file. A Photoshop file needs **Maximize PSD and PSB File Compatibility** turned on for this.
 - **Not converted:** repeating patterns and mesh gradients are filled with grey, and text drawn with custom glyph shapes (Type 3 fonts) is left out. The summary says when this happens.
-- **Your file stays the same:** the PDF is read on your computer and never changed.
+- **Your file stays the same:** the file is read on your computer and never changed.
+
+### PNG and JPG
+
+A picture becomes an editable design, on your computer, with no AI service or cost:
+
+- **Text** is read with a bundled copy of Tesseract (English) and becomes text layers, grouped into paragraphs with their size, color, alignment, and line spacing. Bold headings are detected where the picture makes it clear. Pick the font under **Text in the picture**; Inter is the default.
+- **Flat areas** become shapes. Rectangles, rounded or square, become boxes, and a box that holds text can become an auto-layout frame.
+- **Lines and dots** become strokes, dashed lines, and circles.
+- **Everything else**, such as photos, icons, and detailed artwork, stays a picture cut from the original.
+- **Size:** the frame's size follows the resolution saved in the file. A 144 dpi Retina screenshot imports at half its pixel size; a picture with no resolution imports one pixel to one point.
+- **Check the text:** text read from pixels can have a few wrong letters, especially in small type. The summary reminds you.
 
 ## Development
 
@@ -60,6 +82,6 @@ npm run check:distribution
 
 Rebuild with `npm run build` after code changes and commit the updated `dist` files with the source. CI checks the code and tests, confirms the manifest's runtime files are tracked, and rejects bundles that differ from a fresh build.
 
-Tests cover PDF import (text paragraphs, fonts, masks, gradients, images, design-system matching, and the import screens), components and instances, page order and dimensions, large vector streams, transform-aware coordinate precision, repeated shapes, the Figma message flow, cancellation and retry, worker fallback, PDF drawing commands, transparency masks, image placement, and the output size guard.
+Tests cover import (PDF text paragraphs, fonts, masks, gradients, images, design-system matching, Illustrator artboards, EPS conversion, Photoshop layers, picture resolution and text re-reading, and the import screens), components and instances, page order and dimensions, large vector streams, transform-aware coordinate precision, repeated shapes, the Figma message flow, cancellation and retry, worker fallback, PDF drawing commands, transparency masks, image placement, and the output size guard.
 
 [Third-party notices](THIRD_PARTY_NOTICES.md).
