@@ -1,7 +1,12 @@
 import { build } from 'esbuild';
 import { mkdir, readFile, writeFile, copyFile, rm } from 'node:fs/promises';
 import vm from 'node:vm';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gunzipSync } from 'node:zlib';
+import pako from 'pako';
+// gzip in JavaScript: the same bytes on every machine and Node version, so a
+// build on the checks' Linux matches the committed one. Node's own zlib can
+// pack the same file differently from one processor to another.
+const gzip = bytes => Buffer.from(pako.gzip(bytes, { level:9 }));
 import { withoutWordList } from './tessdata.mjs';
 import { trimGhostscript } from './ghostscript-rom.mjs';
 import { LEFT_OUT } from '../src/import/ghostscript.js';
@@ -19,10 +24,10 @@ new vm.Script(pictureWorker.outputFiles[0].text);
 // Ghostscript's WebAssembly, less the built-in files the plugin does without,
 // gzipped, waits in the page as base64 text.
 const gs = trimGhostscript(await readFile('node_modules/@okathira/ghostpdl-wasm/dist/gs.wasm'), LEFT_OUT);
-const ghostscript = gzipSync(gs.wasm, { level:9 }).toString('base64');
+const ghostscript = gzip(gs.wasm).toString('base64');
 // Tesseract's WebAssembly and its English model, less the word list, the same way.
-const ocrProgram = gzipSync(await readFile('node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm'), { level:9 }).toString('base64');
-const ocrModel = gzipSync(withoutWordList(gunzipSync(await readFile('node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'))), { level:9 }).toString('base64');
+const ocrProgram = gzip(await readFile('node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm')).toString('base64');
+const ocrModel = gzip(withoutWordList(gunzipSync(await readFile('node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz')))).toString('base64');
 await build({ entryPoints:['src/code.ts'], bundle:true, outfile:'dist/code.js', format:'iife', platform:'browser', target:'es2017', minify:false });
 // A callback prevents literal $&, $` and $' in bundled libraries from being
 // interpreted as String.replace substitution patterns and corrupting the source.

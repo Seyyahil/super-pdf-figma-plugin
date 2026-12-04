@@ -1,7 +1,7 @@
 import { before, after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { deflateSync, zstdCompressSync } from 'node:zlib';
+import { deflateSync } from 'node:zlib';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright';
 import { build } from 'esbuild';
@@ -1123,8 +1123,19 @@ function ascii85(buffer) {
   }
   return out + '~>';
 }
+// A zstd frame of stored blocks, as a zstd reader takes them: Node can
+// compress with zstd only from version 22.15, and the checks run on 20.
+function zstdFrame(data) {
+  const size = Buffer.alloc(4), parts = [Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0xa0]), size];
+  size.writeUInt32LE(data.length);
+  for (let at = 0; at < data.length; at += 131072) {
+    const block = data.subarray(at, at + 131072), last = at + 131072 >= data.length ? 1 : 0, head = (block.length << 3) | last;
+    parts.push(Buffer.from([head & 0xff, (head >> 8) & 0xff, (head >> 16) & 0xff]), block);
+  }
+  return Buffer.concat(parts);
+}
 function nativeCopy(native, { zlib = false } = {}) {
-  const packed = zlib ? deflateSync(Buffer.from(native)) : zstdCompressSync(Buffer.from(native));
+  const packed = zlib ? deflateSync(Buffer.from(native)) : zstdFrame(Buffer.from(native));
   return `%AI9_PrivateDataBegin\n%!PS-Adobe-3.0 EPSF-3.0\n%AI5_FileFormat 14.0\n${zlib ? '%AI12_CompressedData' : '%AI24_DataStream'}\n${ascii85(packed).match(/.{1,100}/g).map(l => '%' + l).join('\n')}\n%AI9_PrivateDataEnd\n`;
 }
 // The violet of an RGB document, as Illustrator writes it in an EPS's CMYK and
